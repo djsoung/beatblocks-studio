@@ -1,0 +1,324 @@
+import SwiftUI
+
+private let sidebarPanel = BeatBlocksPalette.panel
+private let sidebarRow = BeatBlocksPalette.control
+private let sidebarAccent = BeatBlocksPalette.accent
+private let sidebarMuted = BeatBlocksPalette.secondary
+
+struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
+    @ObservedObject var model: SessionModel
+    let dragSong: (SourceMedia) -> SongGesture
+    let dragSegment: (SourceSegment) -> SegmentGesture
+    @State private var editingGrid = false
+    @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
+
+    var body: some View {
+        GeometryReader { geometry in
+            let filesHeight = min(160, max(110, geometry.size.height * 0.26))
+            let historyHeight = min(143, max(95, geometry.size.height * 0.21))
+            VStack(spacing: 0) {
+                filesPane.frame(height: filesHeight)
+                Divider()
+                segmentsPane.frame(maxHeight: .infinity)
+                Divider()
+                historyPane.frame(height: historyHeight)
+            }
+        }
+        .background(sidebarPanel)
+    }
+
+    private var filesPane: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            fileCommands
+            Button(action: model.chooseSource) {
+                Label("匯入音檔", systemImage: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .frame(height: 27)
+                    .foregroundStyle(sidebarAccent)
+                    .background(sidebarAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy != nil)
+            .help("選擇一首或多首音檔")
+
+            if model.session.sources.isEmpty {
+                empty("也可從 Finder 拖入音檔")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(model.session.sources) { source in fileRow(source) }
+                    }
+                    .padding(.bottom, 2)
+                }
+                .accessibilityLabel("已匯入音檔")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var fileCommands: some View {
+        HStack(spacing: 7) {
+            Menu("檔案", systemImage: "doc") {
+                Button("新增 Session", action: model.newSession)
+                RecentSessionsMenu(model: model)
+            }
+            Button("開啟", systemImage: "folder", action: model.open)
+            Menu("儲存", systemImage: "square.and.arrow.down") {
+                Button("儲存 Session") { model.save() }
+                Button("另存 Session…") { model.save(saveAs: true) }
+            }
+        }
+        .controlSize(.small)
+        .disabled(model.busy != nil)
+    }
+
+    private func fileRow(_ source: SourceMedia) -> some View {
+        let selected = model.sourceID == source.id
+        let duration = formatTime(source.duration)
+        return Button { model.sourceID = source.id } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(selected ? sidebarAccent : sidebarMuted)
+                    .frame(width: 15)
+                Text(source.label)
+                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 3)
+                Text(duration)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(sidebarMuted)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 29)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? sidebarAccent.opacity(0.12) : sidebarRow, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(source.label)，長度 \(duration)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("\(source.label)・可拖曳整首歌到時間軸")
+        .gesture(dragSong(source))
+        .disabled(model.busy != nil)
+    }
+
+    private var segmentsPane: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("分析段落").font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 3)
+                if let source = model.selectedSource {
+                    Text(source.bpm.map { String(format: "%.2f BPM", $0) } ?? AppText.label("拍速未確認"))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(sidebarMuted)
+                    Button("拍格", systemImage: "metronome") { editingGrid.toggle() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(sidebarAccent)
+                        .help("調整原曲的 BPM 和第一拍")
+                        .accessibilityLabel("調整拍格")
+                        .disabled(model.busy != nil)
+                        .popover(isPresented: $editingGrid, arrowEdge: .trailing) {
+                            BeatGridControls(model: model, source: source).id(source.id)
+                        }
+                }
+            }
+            if let source = model.selectedSource {
+                if timingAlertsEnabled, let check = model.beatGridCheck(for: source.id) {
+                    sourceTiming(check)
+                }
+                if source.bpm != nil { recutControls(source) }
+            }
+            if let source = model.selectedSource, !source.segments.isEmpty {
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(source.segments) { segment in segmentRow(segment) }
+                    }
+                    .padding(.bottom, 2)
+                }
+                .accessibilityLabel("\(source.label) 的分析段落")
+            } else {
+                empty("選取音檔查看分析段落")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: model.sourceID) { _, _ in editingGrid = false }
+    }
+
+    private func recutControls(_ source: SourceMedia) -> some View {
+        let target = model.recutTarget(for: source.id)
+        return VStack(alignment: .leading, spacing: 3) {
+            Button("重新分析並切割", systemImage: "scissors") { model.reanalyzeAndRecut(source.id) }
+                .controlSize(.small)
+                .disabled(target == nil || model.busy != nil)
+                .help("依目前的 BPM 和第一拍，重切時間軸上這首歌的自動段落")
+            if let target {
+                Text(AppText.format("%@ · %@ 開始", target.trackName, formatTime(target.position, precise: true)))
+                    .lineLimit(1)
+            } else {
+                Text("請選取時間軸上的整首歌或完整的自動段落。")
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(sidebarMuted)
+    }
+
+    private func sourceTiming(_ check: BeatGridCheck) -> some View {
+        let title: String
+        let icon: String
+        let color: Color
+        switch check.status {
+        case .aligned:
+            title = AppText.label("原曲未發現跑拍")
+            icon = "checkmark.circle"
+            color = sidebarMuted
+        case .shifted:
+            title = check.averageOffset.map { AppText.format("原曲拍點偏移 %@", timingOffset($0 * 1000)) }
+                ?? AppText.label("原曲拍點偏移")
+            icon = "exclamationmark.triangle"
+            color = .orange
+        case .drifting:
+            let offset = check.drift.map { AppText.format(" 約 %.0f ms", abs($0) * 1000) } ?? ""
+            let location = check.firstIssueAt.map { " · \(formatTime($0))" } ?? ""
+            title = AppText.format("原曲疑似跑拍%@%@", offset, location)
+            icon = "exclamationmark.triangle"
+            color = .orange
+        case .uncertain:
+            title = AppText.label("原曲拍點訊號不足")
+            icon = "questionmark.circle"
+            color = sidebarMuted
+        }
+        return Label(title, systemImage: icon)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .help(check.status == .shifted ? AppText.format("%@．正數為拍點落後，負數為拍點提早", title) : title)
+    }
+
+    private func segmentRow(_ segment: SourceSegment) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(segmentColor(segment.title))
+                .frame(width: 3, height: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AppText.label(segment.title))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Text("\(formatTime(segment.start)) – \(formatTime(segment.end))")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(sidebarMuted)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 1)
+            Button { model.preview(segment) } label: {
+                Image(systemName: "play.fill").frame(width: 24, height: 28)
+            }
+            .buttonStyle(.plain)
+            .help("試聽\(AppText.label(segment.title))")
+            .accessibilityLabel("試聽\(AppText.label(segment.title))")
+            Button { model.add(segment.id) } label: {
+                Image(systemName: "plus").frame(width: 24, height: 28)
+            }
+            .buttonStyle(.plain)
+            .help("加到選取的音軌")
+            .accessibilityLabel("加入\(AppText.label(segment.title))到選取的音軌")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 3)
+        .frame(height: 41)
+        .background(sidebarRow, in: RoundedRectangle(cornerRadius: 5))
+        .contentShape(Rectangle())
+        .gesture(dragSegment(segment))
+        .disabled(model.busy != nil)
+    }
+
+    private var historyPane: some View {
+        let labels = model.historyLabels
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("剪輯紀錄").font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action: model.undo) {
+                    Label("復原", systemImage: "arrow.uturn.backward")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .frame(height: 20)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.canUndo ? sidebarAccent : sidebarMuted.opacity(0.55))
+                .disabled(!model.canUndo || model.busy != nil)
+                .help("復原上一步（⌘Z）")
+            }
+            if labels.isEmpty {
+                empty("還沒有剪輯紀錄")
+            } else {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(labels.indices, id: \.self) { index in
+                                Text(AppText.label(labels[index]))
+                                    .font(.system(size: 11, weight: index == labels.count - 1 ? .semibold : .regular))
+                                    .foregroundStyle(index == labels.count - 1 ? sidebarAccent : sidebarMuted)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .frame(maxWidth: .infinity, minHeight: 19, alignment: .leading)
+                                    .id(index)
+                            }
+                        }
+                    }
+                    .accessibilityLabel("剪輯紀錄，依操作時間排序")
+                    .onChange(of: labels.count) { _, count in
+                        if count > 0 { scroll.scrollTo(count - 1, anchor: .bottom) }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func empty(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(sidebarMuted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func segmentColor(_ title: String) -> Color {
+        if title.contains("前奏") { return Color(red: 0.45, green: 0.86, blue: 0.77) }
+        if title.contains("主歌") { return Color(red: 0.47, green: 0.68, blue: 1) }
+        if title.contains("副歌") { return sidebarAccent }
+        if title.contains("尾") { return Color(red: 0.97, green: 0.68, blue: 0.46) }
+        return Color(red: 0.78, green: 0.65, blue: 0.96)
+    }
+}
+
+struct RecentSessionsMenu: View {
+    @ObservedObject var model: SessionModel
+
+    var body: some View {
+        Menu(AppText.label("最近開啟項目")) {
+            if model.recentSessions.isEmpty {
+                Text(AppText.label("沒有最近開啟的 Session"))
+            } else {
+                ForEach(model.recentSessions, id: \.self) { url in
+                    Button(url.deletingPathExtension().lastPathComponent) { model.openRecentSession(url) }
+                        .help(url.path)
+                }
+            }
+        }
+        .disabled(model.busy != nil)
+    }
+}
