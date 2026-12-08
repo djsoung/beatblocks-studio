@@ -147,6 +147,7 @@ struct StereoWaveform: View {
     var color: Color
     var gain = 1.0
 
+    @AppStorage("beatblocks.showChannelLines") private var showChannelLines = true
     private let columnsLimit = 4_096
 
     var body: some View {
@@ -163,12 +164,14 @@ struct StereoWaveform: View {
             for channel in 0..<envelope.channelCount {
                 let top = Double(channel) * lane
                 let center = top + lane / 2
-                if channel > 0 {
-                    guides.move(to: CGPoint(x: 0, y: top))
-                    guides.addLine(to: CGPoint(x: size.width, y: top))
+                if showChannelLines {
+                    if channel > 0 {
+                        guides.move(to: CGPoint(x: 0, y: top))
+                        guides.addLine(to: CGPoint(x: size.width, y: top))
+                    }
+                    guides.move(to: CGPoint(x: 0, y: center))
+                    guides.addLine(to: CGPoint(x: size.width, y: center))
                 }
-                guides.move(to: CGPoint(x: 0, y: center))
-                guides.addLine(to: CGPoint(x: size.width, y: center))
                 guard let frames = envelope.frameWindow(for: channel, sourceStart: sourceStart,
                                                         sourceEnd: sourceEnd) else { continue }
                 let height = lane * 0.48
@@ -181,7 +184,7 @@ struct StereoWaveform: View {
                                 height: height, wave: &wave)
                 }
             }
-            context.stroke(guides, with: .color(color.opacity(0.30)), lineWidth: 0.6)
+            if !guides.isEmpty { context.stroke(guides, with: .color(color.opacity(0.30)), lineWidth: 0.6) }
             context.stroke(wave, with: .color(color), lineWidth: 0.9)
             if !dots.isEmpty { context.fill(dots, with: .color(color)) }
         }

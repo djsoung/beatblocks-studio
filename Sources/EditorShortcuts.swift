@@ -223,9 +223,9 @@ private final class KeyMonitorView: NSView {
             if event.isARepeat && !action.allowsRepeating { return nil }
             if onProfileAction(action) { return nil }
         }
-        if editingTimeline, modifiers.isEmpty || modifiers == .shift {
+        if modifiers.isEmpty || modifiers == .shift {
             // The keypad plus and Shift–Equal can arrive with different character payloads.
-            if key == "+" || event.keyCode == 69 || (modifiers == .shift && event.keyCode == 24) {
+            if key == "+" || key == "=" || event.keyCode == 69 || (modifiers == .shift && event.keyCode == 24) {
                 onTimelineZoom(TimelineZoom.buttonFactor)
                 return nil
             }

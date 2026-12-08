@@ -162,6 +162,7 @@ mkdir -p "$bundle/Contents/Resources/ThirdParty/LAME"
 if [[ -d "$root/Resources" ]]; then
     /usr/bin/ditto "$root/Resources" "$bundle/Contents/Resources"
 fi
+/usr/bin/ditto "$root/docs/index.html" "$bundle/Contents/Resources/使用說明.html"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -175,8 +176,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>BeatBlocks Studio</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.9.4</string>
-    <key>CFBundleVersion</key><string>16</string>
+    <key>CFBundleShortVersionString</key><string>0.9.5</string>
+    <key>CFBundleVersion</key><string>17</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

@@ -72,6 +72,8 @@ struct AppSettingsView: View {
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
     @AppStorage("beatblocks.trackHeight") private var laneHeight = 112.0
     @AppStorage("beatblocks.shortcutProfile") private var shortcutProfile: ShortcutProfile = .beatBlocks
+    @AppStorage("beatblocks.showChannelLines") private var showChannelLines = true
+    @AppStorage("beatblocks.automaticallyChecksForUpdates") private var automaticallyChecksForUpdates = true
 
     var body: some View {
         Form {
@@ -86,6 +88,7 @@ struct AppSettingsView: View {
                     Text("淺色").tag(AppAppearance.light)
                 }
                 Slider(value: $laneHeight, in: 80...240) { Text("音軌高度") }
+                Toggle("顯示左右聲道線", isOn: $showChannelLines)
             }
             Section("多軌剪輯") {
                 Toggle("拍點吸附（S）", isOn: $model.beatSnap)
@@ -103,6 +106,9 @@ struct AppSettingsView: View {
                     Text("WAV 48 kHz／24-bit").tag(SessionExportFormat.wav)
                     Text("MP3 320 kbps").tag(SessionExportFormat.mp3)
                 }
+            }
+            Section("更新") {
+                Toggle("自動檢查更新", isOn: $automaticallyChecksForUpdates)
             }
         }
         .formStyle(.grouped)

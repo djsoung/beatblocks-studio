@@ -174,7 +174,8 @@ enum SongAnalyzer {
     private static let waveformBins = 720
 
     static func analyze(_ audio: SongAudio, cueTimes: [Double] = [],
-                        beatGridOverride: BeatGridOverride? = nil) -> SongAnalysis {
+                        beatGridOverride: BeatGridOverride? = nil,
+                        quantizeSectionLengths: Bool = true) -> SongAnalysis {
         guard audio.sampleRate.isFinite, audio.sampleRate > 0,
               let count = audio.channels.first?.count, count > 0 else {
             return SongAnalysis(bpm: nil, firstBeat: 0, sections: [], waveform: [], beatGridDiagnostics: nil)
@@ -214,10 +215,14 @@ enum SongAnalyzer {
             return Pulse(bpm: grid.bpm, period: 60 / grid.bpm, firstBeat: grid.firstBeat)
         }
         let pulse = correctedPulse ?? acousticPulse
-        let sections = suggestSections(
+        let structuralSections = suggestSections(
             frames, frameLength: secondsPerFrame, duration: audio.duration,
             pulse: pulse, cueTimes: cueTimes, useCorrectedGrid: correctedPulse != nil
         )
+        let sections = quantizeSectionLengths
+            ? phraseAlignedSections(structuralSections, duration: audio.duration,
+                                    bpm: pulse?.bpm, firstBeat: pulse?.firstBeat ?? 0)
+            : structuralSections
         // Keep measured evidence independent of the grid the user is checking.
         let timing = acousticPulse.map {
             diagnoseGrid(frames, frameLength: secondsPerFrame, duration: audio.duration, pulse: $0)
@@ -525,6 +530,45 @@ enum SongAnalyzer {
         guard index + 1 < envelope.count else { return 0 }
         let fraction = Float(position - Double(index))
         return envelope[index] * (1 - fraction) + envelope[index + 1] * fraction
+    }
+
+    static func phraseAlignedSections(_ sections: [SectionSuggestion], duration: Double,
+                                      bpm: Double?, firstBeat: Double) -> [SectionSuggestion] {
+        guard let bpm, bpm.isFinite, (20...400).contains(bpm), duration.isFinite, duration > 0,
+              firstBeat.isFinite, firstBeat >= 0, firstBeat < duration else { return sections }
+
+        let barDuration = 240 / bpm
+        let phase = firstBeat.truncatingRemainder(dividingBy: barDuration)
+        let gridStart = abs(barDuration - phase) < 0.000_000_001 ? 0 : phase
+        let firstTitle = sections.first?.title ?? "段落"
+        guard let wholeBars = Int(exactly: floor((duration - gridStart) / barDuration + 0.000_000_001)),
+              wholeBars > 0 else {
+            return [SectionSuggestion(title: firstTitle, start: 0, end: duration)]
+        }
+
+        var anchors: [(bar: Int, title: String)] = [(0, firstTitle)]
+        for section in sections.dropFirst() where section.start.isFinite {
+            let barPosition = ((section.start - gridStart) / barDuration).rounded()
+            if let bar = Int(exactly: barPosition), bar > (anchors.last?.bar ?? 0), bar < wholeBars {
+                anchors.append((bar, section.title))
+            }
+        }
+        anchors.append((wholeBars, ""))
+
+        // Keep the structural boundaries, then use the fewest permitted phrases between them.
+        let phraseLengths = [16, 8, 4, 2, 1] // Bars, each containing four beats.
+        var result: [SectionSuggestion] = []
+        for (anchor, next) in zip(anchors, anchors.dropFirst()) {
+            var bar = anchor.bar
+            while let length = phraseLengths.first(where: { $0 <= next.bar - bar }) {
+                let start = result.last?.end ?? 0
+                bar += length
+                // Attach unmetered opening audio and the remaining tail to the edge clips.
+                let end = bar == wholeBars ? duration : gridStart + Double(bar) * barDuration
+                result.append(SectionSuggestion(title: anchor.title, start: start, end: end))
+            }
+        }
+        return result
     }
 
     private static func suggestSections(

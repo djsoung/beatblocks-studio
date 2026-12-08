@@ -713,7 +713,7 @@ final class SessionModel: ObservableObject {
                     replaceWholeSong(whole, with: analyzed, on: laneIndex)
                 } else {
                     await Task.yield()
-                    replaceWholeSong(whole, with: source, on: laneIndex)
+                    replaceWholeSong(whole, with: phraseAlignedSource(source), on: laneIndex)
                 }
             } catch {
                 failures.append("\(url.lastPathComponent)（\(error.localizedDescription)）")
@@ -780,6 +780,19 @@ final class SessionModel: ObservableObject {
         }
         if !analysis.waveform.isEmpty { analyzed.waveform = analysis.waveform }
         return analyzed
+    }
+
+    private func phraseAlignedSource(_ source: SourceMedia) -> SourceMedia {
+        let existing = source.segments
+        let structural = existing.map { SectionSuggestion(title: $0.title, start: $0.start, end: $0.end) }
+        let phrases = SongAnalyzer.phraseAlignedSections(structural, duration: source.duration,
+                                                        bpm: source.bpm, firstBeat: source.firstBeat)
+        var aligned = source
+        aligned.segments = phrases.map { phrase in
+            existing.first { $0.title == phrase.title && $0.start == phrase.start && $0.end == phrase.end }
+                ?? SourceSegment(title: phrase.title, start: phrase.start, end: phrase.end)
+        }
+        return aligned
     }
 
     private nonisolated static func quickOverview(_ song: SongAudio) -> [Float] {
@@ -1511,7 +1524,11 @@ final class SessionModel: ObservableObject {
         }
         if let best { return (best.position, best.guide) }
         guard let beat else { return (target, nil) }
-        let position = nearestBeat(to: target, interval: beat)
+        let analyzed = item.analyzedRange?.matches(item) ?? (source?.segments.contains { segment in
+            AnalyzedClipRange(segment).matches(item)
+        } == true)
+        let interval = lane.beatLocked && analyzed ? beat * 8 : beat
+        let position = nearestBeat(to: target, interval: interval)
         guard (0...3600).contains(position), abs(position - target) <= min(threshold, beat * 0.2)
         else { return (target, nil) }
         let alignedBeat = firstBeatTime(in: item).map { position + ($0 - item.position) } ?? position
@@ -1710,7 +1727,8 @@ final class SessionModel: ObservableObject {
                         throw SessionIssue(message: "原始音檔長度已變動，請重新匯入後再分析。")
                     }
                     let cues = AudioIO.cueTimes(url)
-                    let original = recut?.needsOriginalAnalysis == true ? SongAnalyzer.analyze(decoded, cueTimes: cues).sections : nil
+                    let original = recut?.needsOriginalAnalysis == true
+                        ? SongAnalyzer.analyze(decoded, cueTimes: cues, quantizeSectionLengths: false).sections : nil
                     let result = SongAnalyzer.analyze(decoded, cueTimes: cues, beatGridOverride: grid)
                     return (decoded, result, original)
                 }.value
