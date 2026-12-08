@@ -709,21 +709,43 @@ func checkReanalysis(_ source: URL) async throws {
     let originalSplit = try encoder.encode(split)
     try require(undoSplit == originalSplit, "Undo did not restore the original cut arrangement")
     model.redo()
-    model.updateBeatGrid(media.id, bpm: bpm, firstBeat: firstBeat)
+    let calibratedSeam = 21.860
+    let recutRate = 1.25
+    model.editClip(first.id) { $0.rate = recutRate }
+    model.updateBeatGrid(media.id, bpm: bpm, firstBeat: calibratedSeam)
     let beforeRecut = model.session
     model.select(added.id, track: track)
     model.reanalyzeAndRecut(media.id, at: first.id)
     try await settled(model)
     let recut = model.session.tracks.first(where: { $0.id == otherTrack })?.clips ?? []
     try require(recut.count > 1 && recut.first?.position == first.position
+                && recut.first?.start == 0 && recut.last?.end == media.duration
                 && model.session.tracks.first?.clips == beforeRecut.tracks.first?.clips,
                 "Re-cutting via right-click affected the selected clip or shifted the full song")
+    guard let seam = recut.firstIndex(where: { $0.start == calibratedSeam }), seam > 0 else {
+        throw CheckFailure(message: "Manual re-cut did not create a seam at the exact calibrated first beat")
+    }
+    let seamTime = first.position + calibratedSeam / recutRate
+    try require(recut[seam - 1].end == calibratedSeam
+                && abs(recut[seam - 1].finish - seamTime) < 0.000_001
+                && abs(recut[seam].position - seamTime) < 0.000_001
+                && recut.allSatisfy { $0.rate == recutRate },
+                "The calibrated seam dropped audio or missed its rate-adjusted timeline position")
+    let firstRecut = try encoder.encode(model.session)
+    model.reanalyzeAndRecut(media.id, at: recut[seam].id)
+    try await settled(model)
+    let repeated = model.session.tracks.first(where: { $0.id == otherTrack })?.clips ?? []
+    try require(repeated.map(\.start) == recut.map(\.start) && repeated.map(\.end) == recut.map(\.end),
+                "Re-cutting a documented group lost or duplicated its calibrated first-beat seam")
+    model.undo()
+    let undoRepeated = try encoder.encode(model.session)
+    try require(undoRepeated == firstRecut, "Undo did not restore the first calibrated re-cut")
     model.undo()
     let undoRecut = try encoder.encode(model.session)
     let originalWhole = try encoder.encode(beforeRecut)
     try require(undoRecut == originalWhole, "Undo did not restore the uncut song")
     print("Re-analysis: manual BPM/first beat drives new section boundaries, arrangement unchanged and one undo verified")
-    print("Clip context: targeted re-cut and restore complete song, unchanged other lane and exact undo verified")
+    print("Clip context: calibrated first-beat seam at non-unit rate, repeat re-cut, unchanged other lane, full audio and undo verified")
 }
 
 @MainActor

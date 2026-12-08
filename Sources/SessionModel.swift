@@ -319,18 +319,20 @@ struct MusicSession: Codable, Sendable {
     var tracks = [TrackLane(name: "編舞音軌"), TrackLane(name: "音軌 2", automatic: false)]
     var markers: [SessionMarker] = []
     var masterEffect: MasterEffect?
+    var arrangement: ArrangementProject?
     var duration: Double { tracks.flatMap(\.clips).map(\.finish).max() ?? 0 }
 
-    private enum CodingKeys: String, CodingKey { case version, sources, tracks, markers, masterEffect }
+    private enum CodingKeys: String, CodingKey { case version, sources, tracks, markers, masterEffect, arrangement }
 
     init(version: Int = 1, sources: [SourceMedia] = [],
          tracks: [TrackLane] = [TrackLane(name: "編舞音軌"), TrackLane(name: "音軌 2", automatic: false)],
-         markers: [SessionMarker] = [], masterEffect: MasterEffect? = nil) {
+         markers: [SessionMarker] = [], masterEffect: MasterEffect? = nil, arrangement: ArrangementProject? = nil) {
         self.version = version
         self.sources = sources
         self.tracks = tracks
         self.markers = markers
         self.masterEffect = masterEffect
+        self.arrangement = arrangement
     }
 
     init(from decoder: Decoder) throws {
@@ -340,6 +342,9 @@ struct MusicSession: Codable, Sendable {
         tracks = try values.decode([TrackLane].self, forKey: .tracks)
         markers = try values.decodeIfPresent([SessionMarker].self, forKey: .markers) ?? []
         masterEffect = try values.decodeIfPresent(MasterEffect.self, forKey: .masterEffect)
+        let sourceDurations = Dictionary(sources.map { ($0.id, $0.duration) }, uniquingKeysWith: min)
+        arrangement = (try? values.decode(ArrangementProject.self, forKey: .arrangement))?
+            .keepingSamples(in: sourceDurations)
     }
 }
 
@@ -390,6 +395,7 @@ final class SessionModel: ObservableObject {
     }
 
     private struct ImportQueue {
+        let seedTimeline: Bool
         var files: [URL] = []
         var paths: Set<String> = []
         var next = 0
@@ -888,21 +894,25 @@ final class SessionModel: ObservableObject {
     }
 
     func chooseSource() {
+        chooseSource(seedTimeline: true)
+    }
+
+    func chooseSource(seedTimeline: Bool) {
         guard busy == nil else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        importSources(panel.urls)
+        importSources(panel.urls, seedTimeline: seedTimeline)
     }
 
     func importSource(_ url: URL) {
         importSources([url])
     }
 
-    func importSources(_ urls: [URL]) {
+    func importSources(_ urls: [URL], seedTimeline: Bool = true) {
         guard busy == nil || importQueue != nil else { return }
-        var queue = importQueue ?? ImportQueue()
+        var queue = importQueue ?? ImportQueue(seedTimeline: seedTimeline)
         let previousCount = queue.files.count
         let known = session.sources.reduce(into: [String: UUID]()) { result, source in
             let path = canonicalAudioURL(URL(fileURLWithPath: source.path)).path
@@ -954,7 +964,7 @@ final class SessionModel: ObservableObject {
             busy = importProgress(queue)
             do {
                 let source: SourceMedia
-                if session.sources.isEmpty, session.tracks.allSatisfy({ $0.clips.isEmpty }),
+                if queue.seedTimeline, session.sources.isEmpty, session.tracks.allSatisfy({ $0.clips.isEmpty }),
                    let firstTrack = session.tracks.first {
                     let name = url.deletingPathExtension().lastPathComponent
                     busy = "正在讀取 \(name)（\(queue.next + 1)/\(queue.files.count)）"
@@ -1742,13 +1752,17 @@ final class SessionModel: ObservableObject {
 
                 var project = session
                 project.sources[index] = revised
+                var recutCount = 0
                 if let recut {
                     if let originalSections, !recutClips(recut.originalClips, match: sectionsForTimeline(
                         originalSections, duration: revised.duration
                     )) {
                         throw SessionIssue(message: "這組段落和當時的自動分段不同，請保留原有剪輯，或放入一個完整原曲再切割。")
                     }
-                    try recutTrack(recut, sections: revised.segments, in: &project)
+                    let cuts = sectionsWithFirstBeat(revised.segments, firstBeat: firstBeat,
+                                                    sampleRate: decoded.sampleRate)
+                    try recutTrack(recut, sections: cuts, in: &project)
+                    recutCount = cuts.count
                 }
                 remember(recut == nil ? "依校正的拍點重新分析" : "重新分析並切割・\(source.label)",
                          project: session, affectsAudio: recut != nil)
@@ -1757,7 +1771,7 @@ final class SessionModel: ObservableObject {
                 if let recut {
                     assignSelection(groupedClipIDs(containing: recut.whole.id),
                                     primary: recut.whole.id, track: recut.target.trackID)
-                    status = "已在「\(recut.target.trackName)」重新切割 \(source.label)・\(revised.segments.count) 段"
+                    status = "已在「\(recut.target.trackName)」重新切割 \(source.label)・\(recutCount) 段"
                 } else {
                     status = "已依校正的拍點重新分析 \(source.label)・\(revised.segments.count) 段"
                 }
@@ -1769,6 +1783,27 @@ final class SessionModel: ObservableObject {
     private func sectionsForTimeline(_ sections: [SectionSuggestion], duration: Double) -> [SourceSegment] {
         coveringSections(sections.map { SourceSegment(title: $0.title, start: $0.start, end: $0.end) },
                          duration: duration)
+    }
+
+    private func sectionsWithFirstBeat(_ sections: [SourceSegment], firstBeat: Double,
+                                       sampleRate: Double) -> [SourceSegment] {
+        guard let duration = sections.last?.end else { return sections }
+        let beatFrame = (firstBeat * sampleRate).rounded()
+        guard beatFrame > 0, beatFrame < (duration * sampleRate).rounded() else { return sections }
+
+        var result = sections
+        // Use the entered time without creating a second cut on an existing sample boundary.
+        if let boundary = sections.indices.dropFirst().first(where: {
+            (sections[$0].start * sampleRate).rounded() == beatFrame
+        }) {
+            result[boundary - 1].end = firstBeat
+            result[boundary].start = firstBeat
+        } else if let index = sections.firstIndex(where: { $0.start < firstBeat && firstBeat < $0.end }) {
+            let section = sections[index]
+            result[index].end = firstBeat
+            result.insert(SourceSegment(title: section.title, start: firstBeat, end: section.end), at: index + 1)
+        }
+        return result
     }
 
     private func recutTrack(_ plan: BeatGridRecutPlan, sections: [SourceSegment], in project: inout MusicSession) throws {
@@ -2788,6 +2823,7 @@ final class SessionModel: ObservableObject {
                             ).beatGridDiagnostics
                         }
                     }
+                    loaded.arrangement = loaded.arrangement?.keepingSamples(in: sources.mapValues(\.duration))
                     return (loaded, sources, stems, missingStems)
                 }.value
                 session = loaded
@@ -3277,18 +3313,27 @@ final class SessionModel: ObservableObject {
         return inputs
     }
 
-    private func prepareAudition(_ render: @escaping @Sendable (URL) throws -> Void) {
+    private func prepareAudition(label: String = "正在準備段落試聽",
+                                 _ render: @escaping @Sendable (URL) throws -> Void) {
         stop()
+        let revision = transportRevision
         let target = tempAudioURL()
-        busy = "正在準備段落試聽"
+        busy = label
         Task {
             defer { busy = nil }
             do {
                 try await Task.detached(priority: .userInitiated) { try render(target) }.value
+                guard revision == transportRevision else {
+                    try? FileManager.default.removeItem(at: target)
+                    return
+                }
                 replacePreview(with: target)
                 cacheMatchesSession = false
                 startPlayer(target, at: 0, source: true)
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                try? FileManager.default.removeItem(at: target)
+                if revision == transportRevision { self.error = error.localizedDescription }
+            }
         }
     }
 
@@ -3414,6 +3459,269 @@ final class SessionModel: ObservableObject {
     private func replacePreview(with url: URL) {
         if let previewURL { try? FileManager.default.removeItem(at: previewURL) }
         previewURL = url
+    }
+}
+
+extension SessionModel {
+    var arrangement: ArrangementProject { session.arrangement ?? ArrangementProject() }
+
+    private func editArrangement(_ label: String, _ edit: (inout ArrangementProject) -> Void) {
+        guard busy == nil else { return }
+        let before = arrangement
+        var result = before
+        edit(&result)
+        guard result != before else { return }
+        change(label: label, affectsAudio: false) {
+            $0.arrangement = result == ArrangementProject() ? nil : result
+        }
+    }
+
+    func setArrangementBPM(_ bpm: Double) {
+        guard ArrangementProject.bpmRange.contains(bpm) else { return }
+        editArrangement("調整編排 BPM") { $0.bpm = bpm }
+    }
+
+    @discardableResult
+    func assignArrangementPad(_ index: Int, sourceID: UUID, start: Double, end: Double) -> Bool {
+        let sample = ArrangementSample(sourceID: sourceID, start: start, end: end)
+        guard busy == nil, arrangement.pads.indices.contains(index), let source = media(sourceID),
+              sample.fits(in: min(source.duration, audio[sourceID]?.duration ?? source.duration)) else {
+            status = "請選取音檔內至少 10 毫秒的取樣範圍。"
+            return false
+        }
+        editArrangement("設定取樣墊") { $0.pads[index] = sample }
+        status = "已指派取樣墊 \(index + 1)・\(source.label)"
+        return true
+    }
+
+    @discardableResult
+    func assignSelectedArrangementPad(_ index: Int) -> Bool {
+        guard let clip = selectedClip else {
+            status = "請先在多軌選取片段，或指定原音範圍。"
+            return false
+        }
+        return assignArrangementPad(index, sourceID: clip.source, start: clip.start, end: clip.end)
+    }
+
+    @discardableResult
+    func autoFillSelectedArrangementPads() -> Int {
+        guard let clip = selectedClip else {
+            status = "請先在多軌選取片段，或指定原音範圍。"
+            return 0
+        }
+        return autoFillArrangementPads(sourceID: clip.source, start: clip.start, end: clip.end)
+    }
+
+    @discardableResult
+    func autoFillArrangementPads(sourceID: UUID, start: Double, end: Double) -> Int {
+        guard busy == nil, let source = media(sourceID),
+              let bpm = source.bpm, (20...400).contains(bpm),
+              source.firstBeat.isFinite, source.firstBeat >= 0, source.firstBeat < source.duration else {
+            status = "請先分析或校正原音的 BPM 與第一拍。"
+            return 0
+        }
+        let range = ArrangementSample(sourceID: sourceID, start: start, end: end)
+        guard range.fits(in: min(source.duration, audio[sourceID]?.duration ?? source.duration)) else {
+            status = "請指定原音內的有效取樣範圍。"
+            return 0
+        }
+        let openPads = arrangement.pads.indices.filter { arrangement.pads[$0] == nil }.prefix(8)
+        guard !openPads.isEmpty else {
+            status = "取樣墊已滿，請先清除一個取樣墊。"
+            return 0
+        }
+        let beat = 60 / bpm
+        let first = source.firstBeat + ceil((start - source.firstBeat) / beat - 0.000_000_001) * beat
+        let chops = openPads.enumerated().compactMap { offset, pad -> (Int, ArrangementSample)? in
+            let begin = first + Double(offset) * beat
+            guard begin + beat <= end + 0.000_000_001 else { return nil }
+            return (pad, ArrangementSample(sourceID: sourceID, start: max(start, begin),
+                                           end: min(end, begin + beat)))
+        }
+        guard !chops.isEmpty else {
+            status = "選取範圍裡沒有完整的一拍。"
+            return 0
+        }
+        editArrangement("按拍點切分取樣") { project in
+            for (pad, sample) in chops { project.pads[pad] = sample }
+        }
+        status = "已填入 \(chops.count) 個取樣墊"
+        return chops.count
+    }
+
+    func clearArrangementPad(_ index: Int) {
+        guard arrangement.pads.indices.contains(index) else { return }
+        editArrangement("清除取樣墊") { project in
+            project.pads[index] = nil
+            for i in project.scenes.indices {
+                project.scenes[i].hits = project.scenes[i].hits.filter { $0.pad != index }
+            }
+        }
+    }
+
+    @discardableResult
+    func addArrangementScene(name: String? = nil, bars: Int = 1) -> UUID? {
+        guard busy == nil, ArrangementProject.barOptions.contains(bars),
+              arrangement.scenes.count < ArrangementProject.maximumScenes else { return nil }
+        let names = Set(arrangement.scenes.map(\.name))
+        var number = 1
+        while names.contains("場景 \(number)") { number += 1 }
+        let scene = ArrangementScene(name: name.flatMap(ArrangementProject.sceneName) ?? "場景 \(number)", bars: bars)
+        editArrangement("加入編排場景") { $0.scenes.append(scene) }
+        return scene.id
+    }
+
+    func updateArrangementScene(_ id: UUID, name: String? = nil, bars: Int? = nil) {
+        editArrangement("調整編排場景") { project in
+            guard let index = project.scenes.firstIndex(where: { $0.id == id }) else { return }
+            var scene = project.scenes[index]
+            if let name = name.flatMap(ArrangementProject.sceneName) { scene.name = name }
+            if let bars, ArrangementProject.barOptions.contains(bars), bars != scene.bars {
+                scene.bars = bars
+                scene.hits = scene.hits.filter { $0.step < scene.stepCount }
+            }
+            project.scenes[index] = scene
+        }
+    }
+
+    func removeArrangementScene(_ id: UUID) {
+        editArrangement("刪除編排場景") {
+            $0.scenes.removeAll { $0.id == id }
+            $0.song.removeAll { $0.sceneID == id }
+        }
+    }
+
+    func toggleArrangementStep(sceneID: UUID, pad: Int, step: Int) {
+        editArrangement("切換編排節拍") { project in
+            guard project.pads.indices.contains(pad), project.pads[pad] != nil,
+                  let index = project.scenes.firstIndex(where: { $0.id == sceneID }),
+                  (0..<project.scenes[index].stepCount).contains(step) else { return }
+            let hit = ArrangementHit(pad: pad, step: step)
+            if project.scenes[index].hits.remove(hit) == nil { project.scenes[index].hits.insert(hit) }
+        }
+    }
+
+    func appendArrangementScene(_ id: UUID) {
+        editArrangement("把場景加入歌曲順序") { project in
+            guard project.song.count < ArrangementProject.maximumSongEntries,
+                  project.scenes.contains(where: { $0.id == id }) else { return }
+            project.song.append(ArrangementSongEntry(sceneID: id))
+        }
+    }
+
+    func setArrangementRepeat(_ id: UUID, count: Int) {
+        guard ArrangementProject.repeatRange.contains(count) else { return }
+        editArrangement("調整場景重複次數") { project in
+            guard let index = project.song.firstIndex(where: { $0.id == id }) else { return }
+            project.song[index].repeats = count
+        }
+    }
+
+    func moveArrangementSongEntry(_ id: UUID, offset: Int) {
+        guard offset == -1 || offset == 1 else { return }
+        editArrangement("移動歌曲順序") { project in
+            guard let index = project.song.firstIndex(where: { $0.id == id }),
+                  project.song.indices.contains(index + offset) else { return }
+            project.song.swapAt(index, index + offset)
+        }
+    }
+
+    func removeArrangementSongEntry(_ id: UUID) {
+        editArrangement("移除歌曲順序項目") { $0.song.removeAll { $0.id == id } }
+    }
+
+    func previewArrangementPad(_ index: Int) {
+        guard busy == nil, arrangement.pads.indices.contains(index),
+              let sample = arrangement.pads[index], let song = audio[sample.sourceID],
+              sample.fits(in: song.duration) else {
+            status = "這個取樣墊還沒有可播放的音訊。"
+            return
+        }
+        let clip = RenderClip(start: sample.start, end: sample.end, fadeIn: 0, fadeOut: 0, crossfade: 0)
+        prepareAudition(label: "正在準備取樣試聽") { url in
+            _ = try AudioIO.render(song, clips: [clip], to: url)
+        }
+    }
+
+    func previewArrangement(_ playback: ArrangementPlayback) {
+        guard let plan = playableArrangement(playback) else { return }
+        var inputs = plan.hits.compactMap { hit -> MixClip? in
+            guard let song = audio[hit.sample.sourceID] else { return nil }
+            let range = RenderClip(start: hit.sample.start, end: hit.sample.end,
+                                   fadeIn: hit.edgeFade, fadeOut: hit.edgeFade, crossfade: 0)
+            return MixClip(audio: song, clip: range, position: hit.position, gain: 1)
+        }
+        let frame = 1.0 / 48_000
+        let silence = SongAudio(sampleRate: 48_000, channels: [[0], [0]])
+        let tail = RenderClip(start: 0, end: frame, fadeIn: 0, fadeOut: 0, crossfade: 0)
+        inputs.append(MixClip(audio: silence, clip: tail, position: plan.duration - frame, gain: 0))
+        let mix = inputs
+        prepareAudition(label: "正在準備編排試聽") { url in _ = try AudioIO.mix(mix, to: url) }
+    }
+
+    @discardableResult
+    func insertArrangement(_ playback: ArrangementPlayback, at position: Double? = nil) -> Bool {
+        guard let plan = playableArrangement(playback) else { return false }
+        let start = position ?? currentTimelineTime
+        let end = start + plan.duration
+        guard start.isFinite, start >= 0, end <= 3600 else {
+            status = "編排超出時間軸範圍，請先移動播放頭。"
+            return false
+        }
+
+        let byPad = Dictionary(grouping: plan.hits, by: \.pad)
+        var trackNames = Set(session.tracks.map(\.name))
+        let lanes = byPad.keys.sorted().compactMap { pad -> TrackLane? in
+            guard let hits = byPad[pad], let first = hits.first, let source = media(first.sample.sourceID) else { return nil }
+            let base = "Pad \(pad + 1)・\(source.label)"
+            var name = base
+            var number = 2
+            while trackNames.contains(name) {
+                name = "\(base) \(number)"
+                number += 1
+            }
+            trackNames.insert(name)
+            let clips = hits.map { hit in
+                TimelineClip(source: hit.sample.sourceID, title: source.label, start: hit.sample.start,
+                             end: hit.sample.end, position: start + hit.position,
+                             fadeIn: hit.edgeFade, fadeOut: hit.edgeFade, transition: 0)
+            }
+            return TrackLane(name: name, clips: clips, beatLocked: false)
+        }
+        guard let firstLane = lanes.first, let firstClip = firstLane.clips.first else { return false }
+        let clipIDs = Set(lanes.flatMap(\.clips).map(\.id))
+        let lastHit = plan.hits.lazy.map(\.finish).max() ?? 0
+        change(label: "將編排加入多軌") { project in
+            project.tracks.append(contentsOf: lanes)
+            if lastHit < plan.duration - 0.000_001,
+               !project.markers.contains(where: { abs($0.time - end) < 0.001 }) {
+                project.markers.append(SessionMarker(time: end, title: "編排結尾"))
+                project.markers.sort { $0.time < $1.time }
+            }
+            sourceID = firstClip.source
+            assignSelection(clipIDs, primary: firstClip.id, track: firstLane.id)
+        }
+        status = "已將 \(clipIDs.count) 個取樣片段加入多軌"
+        return true
+    }
+
+    private func playableArrangement(_ playback: ArrangementPlayback) -> ArrangementPlan? {
+        guard busy == nil else { return nil }
+        guard let plan = arrangement.plan(for: playback) else {
+            status = "請先加入有效場景。編排試聽最長 10 分鐘。"
+            return nil
+        }
+        guard !plan.hits.isEmpty else {
+            status = "請先加入取樣，並在場景設定至少一個節拍。"
+            return nil
+        }
+        guard plan.hits.allSatisfy({ hit in
+            audio[hit.sample.sourceID].map { hit.sample.fits(in: $0.duration) } ?? false
+        }) else {
+            status = "編排中有取樣的原始音檔或音訊範圍已失效。"
+            return nil
+        }
+        return plan
     }
 }
 

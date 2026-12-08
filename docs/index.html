@@ -62,6 +62,7 @@
       <a href="#install">安裝與更新</a>
       <a href="#edit">匯入與剪輯</a>
       <a href="#beatgrid">拍格與同步</a>
+      <a href="#arrangement">編曲與取樣</a>
       <a href="#mix">Stem、EQ 與效果</a>
       <a href="#shortcuts">快捷鍵</a>
       <a href="#session">儲存與匯出</a>
@@ -93,13 +94,23 @@
       </section>
       <section id="beatgrid">
         <h2>拍格與同步</h2>
-        <p>按 0 到單曲，打開「拍格校正」。輸入 BPM，將播放頭放到第一拍後套用，再選「重新分析段落」或回多軌用右鍵重切。量化線預設每 16 拍，可調間距及線條粗細。</p>
+        <p>按 0 到單曲，打開「拍格校正」。輸入 BPM，將播放頭放到第一拍後套用，再選「重新分析段落」或回多軌用右鍵重切。單曲量化線預設每一個八拍，可調間距及線條粗細。</p>
         <p>選兩首歌的方塊後，可指定基準片段並只同步 BPM，或用「同步並疊齊第一拍」做對拍。變速可選是否鎖定音高。畫面上的同曲跑拍警告可以定位，也可以從設定關閉。</p>
+      </section>
+      <section id="arrangement">
+        <h2>編曲與取樣</h2>
+        <ol>
+          <li>切到「編曲」，從素材庫選歌。拖出波形取樣範圍或輸入起訖秒數，也可帶入多軌已選方塊。</li>
+          <li>指定取樣 Pad，或用「自動切格」沿歌曲拍格填入空的 Pad。點 Pad 試聽。</li>
+          <li>設定 BPM 和場景小節數，點選每小節的 16 個步進位置。把場景加進歌曲順序，可排序和重複。</li>
+          <li>試聽目前場景或整首編曲，按「送到多軌」把取樣事件放到播放頭，再細剪和匯出。Pad 和編曲設定會隨 Session 儲存。</li>
+        </ol>
+        <p>工作方式參考 <a href="https://support.serato.com/hc/en-us/articles/360001463116-Song-View-Overview">Serato Studio 的場景編排</a>及 <a href="https://support.serato.com/hc/en-us/articles/360001447635-Scene-Player-Deck-Sequencer-Piano-Roll">步進編輯</a>。</p>
       </section>
       <section id="mix">
         <h2>Stem、EQ 與效果</h2>
         <p>選取方塊，在右側按「讀取 Stem」。可離線分離人聲、旋律／伴奏、Bass 和鼓，再單獨試聽或切換聲部。內附 Quality 模型限非商業使用。<a href="https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer">模型授權</a></p>
-        <p>每軌可靜音、Solo、看音量表。切到 DJ 控制可調高、中、低頻 EQ、濾波和音量，並可重置 EQ。音軌高度改變時，旋鈕跟著縮放。多軌工具列或齒輪可開關左右聲道線。</p>
+        <p>每軌可靜音、Solo、看音量表。切到 DJ 控制可調高、中、低頻 EQ、濾波和音量，並可重置 EQ。拖曳 DJ 面板右緣可調寬度，旋鈕跟著縮放。同軌有多首歌時，點方塊會顯示該方塊的 BPM。多軌工具列或齒輪可開關左右聲道線。</p>
         <p>片尾可選 Echo Out、Reverb Out 和 Vinyl Brake，預設關閉。可調拍數、強度與各 Stem 的路由。音軌 FX 裡有內建 mda VST3，另支援系統 Audio Unit 與已安裝的相容 VST3。Ozone、RX 等商用外掛需在該 Mac 安裝及授權。</p>
       </section>
       <section id="shortcuts">

@@ -109,6 +109,7 @@ private struct Editor: View {
     @State private var scale = 17.0
     @AppStorage("beatblocks.trackHeight") private var trackHeight = 112.0
     @AppStorage("beatblocks.showDJTrackControls") private var showDJTrackControls = false
+    @AppStorage("beatblocks.djTrackPanelWidth") private var djTrackPanelWidth = 216.0
     @AppStorage("beatblocks.showClipGainLine") private var showClipGainLine = false
     @AppStorage("beatblocks.showChannelLines") private var showChannelLines = true
     @State private var beats = 8
@@ -157,13 +158,14 @@ private struct Editor: View {
     @GestureState private var gainDragActive = false
     @GestureState private var joinDragActive = false
     @GestureState private var marqueeActive = false
+    @GestureState private var djTrackPanelDrag = 0.0
     private let trackHeightLimits = 80.0...240.0
     private var djTrackSizeFraction: Double { min(1, max(0, (trackHeight - trackHeightLimits.lowerBound) / 32)) }
-    private var laneHeight: Double { trackHeight + (showDJTrackControls ? 64 + 32 * djTrackSizeFraction : 0) }
+    private var laneHeight: Double { trackHeight + (showDJTrackControls ? 58 + 24 * djTrackSizeFraction : 0) }
     private var trackHeaderWidth: Double {
-        showDJTrackControls ? min(248, max(240, timelineViewport.width * 0.42)) : 146
+        showDJTrackControls ? boundedDJPanelWidth(boundedDJPanelWidth(djTrackPanelWidth) + djTrackPanelDrag) : 146
     }
-    private var djTrackButtonHeight: Double { 24 + 12 * djTrackSizeFraction }
+    private var djTrackButtonHeight: Double { 24 + 7 * djTrackSizeFraction }
     private let ticker = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
     private var stretchEdges: Bool { tool == .stretch }
     private var snapTolerance: Double { min(0.45, 14 / scale) }
@@ -178,13 +180,15 @@ private struct Editor: View {
                     dragBlock(id: source.id, title: source.label, kind: .song)
                 }, dragSegment: { segment in
                     dragBlock(id: segment.id, title: segment.title, kind: .segment)
-                })
+                }, seedTimeline: mode != .arrangement)
                 .frame(width: 256)
                 Divider()
                 if mode == .multitrack {
                     workstation
                     Divider()
                     inspector.frame(width: 245)
+                } else if mode == .arrangement {
+                    ArrangementWorkspace(model: model) { mode = .multitrack }
                 } else {
                     sourceWorkstation
                 }
@@ -276,11 +280,14 @@ private struct Editor: View {
         .background(canvasColor)
         .foregroundStyle(textStrong)
         .editorShortcuts(model: model, editingTimeline: mode == .multitrack,
-                         onSourcePlayback: toggleSourcePlayback, onSourceMarker: markSource,
+                         onSourcePlayback: toggleWorkspacePlayback, onSourceMarker: {
+                             if mode == .source { markSource() }
+                         },
                          onSelectTool: { tool = $0 }, onGainLine: toggleGainLineEditing,
                          onTimelineZoom: zoomCurrentWorkspace,
                          onToggleWorkspace: toggleWorkspaceMode,
-                         profile: shortcutProfile, onProfileAction: performProfileShortcut)
+                         profile: mode == .arrangement ? .beatBlocks : shortcutProfile,
+                         onProfileAction: performProfileShortcut)
         .dropDestination(for: URL.self, action: placeDroppedAudio, isTargeted: { externalAudioHover = $0 })
         .task(id: model.session.sources.map(\.id)) { await loadWaveforms() }
 
@@ -351,11 +358,12 @@ private struct Editor: View {
             Picker("工作區", selection: $mode) {
                 Text("單曲").tag(WorkspaceMode.source)
                 Text("多軌剪輯").tag(WorkspaceMode.multitrack)
+                Text("編曲").tag(WorkspaceMode.arrangement)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 166)
-            .accessibilityLabel("單曲／多軌剪輯")
+            .frame(width: 222)
+            .accessibilityLabel("工作區")
             Spacer(minLength: 12)
             Button("輸出", systemImage: "arrow.up.right", action: model.export)
                 .buttonStyle(EditorButton(primary: true))
@@ -616,6 +624,12 @@ private struct Editor: View {
         mode = mode == .multitrack ? .source : .multitrack
     }
 
+    private func toggleWorkspacePlayback() {
+        if mode == .arrangement {
+            if model.previewingSource { model.togglePlayback() }
+        } else { toggleSourcePlayback() }
+    }
+
     private var currentSourcePosition: Double {
         sourceAuditioning ? (model.sourcePreviewElapsed ?? sourceCursor) : sourceCursor
     }
@@ -711,7 +725,7 @@ private struct Editor: View {
         if mode == .source {
             guard model.selectedSource != nil else { return }
             sourceZoomRequest = SourceZoomRequest(factor: factor)
-        } else {
+        } else if mode == .multitrack {
             adjustTimelineZoom(by: factor)
         }
     }
@@ -866,6 +880,9 @@ private struct Editor: View {
                         .trackHeightWheel(height: $trackHeight, limits: trackHeightLimits)
                     }
                     .frame(width: trackHeaderWidth)
+                    .overlay(alignment: .trailing) {
+                        if showDJTrackControls { djPanelResizeHandle }
+                    }
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 0) {
                             ruler(plot, ticks: ticks, snapGuide: snapGuide)
@@ -980,6 +997,38 @@ private struct Editor: View {
         .background(panelColor)
     }
 
+    private func boundedDJPanelWidth(_ width: Double) -> Double {
+        let available = timelineViewport.width > 0 ? timelineViewport.width - 220 : 340
+        return min(min(340, max(176, available)), max(176, width))
+    }
+
+    private var djPanelResizeHandle: some View {
+        Rectangle().fill(edge)
+            .frame(width: 1)
+            .frame(width: 8)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.set() }
+                else { NSCursor.arrow.set() }
+            }
+            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                .updating($djTrackPanelDrag) { value, preview, _ in preview = value.translation.width }
+                .onEnded { value in
+                    djTrackPanelWidth = boundedDJPanelWidth(boundedDJPanelWidth(djTrackPanelWidth) + value.translation.width)
+                })
+            .onTapGesture(count: 2) { djTrackPanelWidth = 216 }
+            .help("左右拖曳調整 DJ 面板寬度，按兩下可重置")
+            .accessibilityLabel("DJ 面板寬度")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: djTrackPanelWidth = boundedDJPanelWidth(trackHeaderWidth + 12)
+                case .decrement: djTrackPanelWidth = boundedDJPanelWidth(trackHeaderWidth - 12)
+                @unknown default: break
+                }
+            }
+    }
+
     private func trackHeader(_ track: TrackLane) -> some View {
         Group {
             if showDJTrackControls { djTrackHeader(track) }
@@ -1039,11 +1088,13 @@ private struct Editor: View {
 
     private func djTrackHeader(_ track: TrackLane) -> some View {
         let selectedOnTrack = track.clips.filter { model.selectedClipIDs.contains($0.id) }
+        let sourcesOnTrack = Set(track.clips.map(\.source))
         let deckClip = selectedOnTrack.first { $0.id == model.clipID } ?? selectedOnTrack.first
             ?? track.clips.last { $0.position <= model.playhead && model.playhead < $0.finish }
-            ?? track.clips.first
+            ?? (sourcesOnTrack.count == 1 ? track.clips.first : nil)
         let bpm = deckClip.flatMap { model.effectiveBPM(for: $0) }
-        let originalBPM = deckClip.flatMap { model.media($0.source)?.bpm }
+        let deckSource = deckClip.flatMap { model.media($0.source) }
+        let originalBPM = deckSource?.bpm
         let reference = model.selectedClipIDs.count == 2 && selectedOnTrack.count == 1
             ? model.selectedClips.first { $0.id != deckClip?.id }
             : nil
@@ -1064,7 +1115,7 @@ private struct Editor: View {
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(track.djMixer.hasEQ ? accent : textSoft)
-                    .frame(width: 54, height: buttonHeight)
+                    .frame(width: 42, height: buttonHeight)
                     .background(edge, in: RoundedRectangle(cornerRadius: 5))
                     .contentShape(Rectangle())
                 }
@@ -1078,6 +1129,7 @@ private struct Editor: View {
                 mixer: track.djMixer, volume: track.volume, levels: model.trackOutputLevels[track.id] ?? [],
                 bpm: bpm, originalBPM: originalBPM, clip: deckClip, referenceBPM: referenceBPM,
                 height: laneHeight - 2 * (buttonHeight + spacing + verticalPadding),
+                width: trackHeaderWidth - 18, sourceName: deckSource?.label,
                 tint: color(for: track), isBusy: model.busy != nil,
                 sync: {
                     if let reference { model.syncSelectedTempo(to: reference.id) }
@@ -1357,6 +1409,11 @@ private struct Editor: View {
     private func placeDroppedAudio(_ urls: [URL], at point: CGPoint) -> Bool {
         let audioFiles = urls.filter(\.isFileURL)
         guard !audioFiles.isEmpty else { return false }
+        if mode == .arrangement {
+            guard model.busy == nil else { return false }
+            model.importSources(audioFiles, seedTimeline: false)
+            return true
+        }
         if let (track, frame) = laneAt(point) {
             return model.dropSongs(audioFiles, on: track, at: (point.x - frame.minX) / scale,
                                    snapTolerance: snapTolerance)
@@ -2777,7 +2834,7 @@ private struct InspectorDisclosure<Content: View>: View {
     }
 }
 
-private enum WorkspaceMode: Hashable { case source, multitrack }
+private enum WorkspaceMode: Hashable { case source, multitrack, arrangement }
 
 private struct TimingNotice: Equatable {
     let track: UUID

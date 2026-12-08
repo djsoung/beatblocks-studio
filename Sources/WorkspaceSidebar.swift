@@ -9,6 +9,7 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     @ObservedObject var model: SessionModel
     let dragSong: (SourceMedia) -> SongGesture
     let dragSegment: (SourceSegment) -> SegmentGesture
+    var seedTimeline = true
     @State private var editingGrid = false
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
 
@@ -30,7 +31,7 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     private var filesPane: some View {
         VStack(alignment: .leading, spacing: 7) {
             fileCommands
-            Button(action: model.chooseSource) {
+            Button(action: { model.chooseSource(seedTimeline: seedTimeline) }) {
                 Label("匯入音檔", systemImage: "plus")
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 8)

@@ -24,7 +24,7 @@ struct SourceWorkspace: View {
     @State private var measuredViewport: SourceWaveformViewport?
     @State private var sliderAnchor: TimelineFocus?
     @AppStorage("beatblocks.sourceBeatGridControls") private var showBeatGridControls = false
-    @AppStorage("beatblocks.sourceQuantizationInterval") private var sourceQuantizationInterval: SourceQuantizationInterval = .sixteenBeats
+    @AppStorage("beatblocks.sourceQuantizationInterval") private var sourceQuantizationInterval: SourceQuantizationInterval = .eightBeats
     @AppStorage("beatblocks.sourceQuantizationLineWidth") private var sourceQuantizationLineWidth: SourceQuantizationLineWidth = .thin
 
     private let background = BeatBlocksPalette.well
