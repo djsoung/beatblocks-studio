@@ -4,9 +4,9 @@ BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌�
 
 ## 使用方式
 
-下載 [GitHub 發行版](https://github.com/djsoung/beatblocks-studio/releases/latest)的 macOS ZIP。發行版目前尚未經 Apple 公證。首次開啟若出現「無法驗證開發者」，核對下載來源後可到「系統設定 → 隱私權與安全性」對這個 App 點「仍要打開」。詳見 [Apple 支援](https://support.apple.com/zh-tw/102445)。
+下載 [GitHub 發行版](https://github.com/djsoung/beatblocks-studio/releases/latest)的 macOS DMG。打開後，將 App 拖入「應用程式」。發行版目前尚未經 Apple 公證。首次開啟若出現「無法驗證開發者」，核對下載來源後可到「系統設定 → 隱私權與安全性」對這個 App 點「仍要打開」。詳見 [Apple 支援](https://support.apple.com/zh-tw/102445)。
 
-1. 在 Apple Silicon Mac（macOS 14 以上）解壓縮並開啟「BeatBlocks Studio.app」。
+1. 在 Apple Silicon Mac（macOS 14 以上）安裝並開啟「BeatBlocks Studio.app」。
 2. 左上「匯入音檔」可一次選多首。選取清單中的歌曲，左中會顯示它的分析段落，左下會列出可復原的剪輯紀錄。可讀取系統支援的 WAV、MP3、M4A 等格式。
 3. 空白 Session 的第一首歌會從 0:00 放入再自動切段。後續可從 Finder 或左上音檔清單拖整首歌到指定音軌與時間，也可拖左側的單一段落。復原一次可回到整首。新音軌預設自由放置，可保留空拍。
 4. 在上方切換「單曲」原始波形或「多軌剪輯」。多軌有指標、切刀、拉伸與框選工具。拖動方塊時，放置預覽會畫出實際波形和拍格。右鍵可試聽、剪貼、靜音、群組，或對兩個選取方塊套用淡化。每 16 拍有一條虛線。
@@ -49,6 +49,28 @@ BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌�
 | M | 單曲模式或片段被單選且播放頭在片段內時加歌曲標記，其餘位置加時間軸標記 |
 | ⇧ M | 多軌模式直接加時間軸標記 |
 | S | 開關拍點吸附 |
+
+在齒輪的「快捷鍵配置」可切換 Adobe Audition 或 djay Pro 配置。兩套配置都保留上表的多軌編輯操作。
+
+| 配置 | 快捷鍵 | 操作 |
+| --- | --- | --- |
+| Audition | 1 | 切換單曲／多軌 |
+| Audition | Home／End | 跳到起點／終點 |
+| Audition | ⌘←／⌘→ | 跳到前／後一個標記或片段邊界 |
+| Audition | ⌘⌥←／⌘⌥→ | 跳到前／後一個標記 |
+| Audition | ＝／− | 縮放波形或時間軸 |
+| Audition | Ｍ／＊ | 加標記 |
+| Audition | ⌘K | 在播放頭切開選取的片段 |
+| djay Pro | 1／3／4 | 播放、往前一拍、往後一拍 |
+| djay Pro | 2／5 | 以另一個選取片段同步速度／切換所選音軌的 FX |
+| djay Pro | ⌘＋／⌘− | 縮放波形或時間軸 |
+| djay Pro | ⌃⌥3／⌃⌥4／⌃⌥5 | 降速／升速／切換音高鎖定 |
+| djay Pro | ⌥2 | 將目前位置設為第一拍 |
+| djay Pro | ⌃Q／⌃A | 提高／降低音量 |
+| djay Pro | ⌃W／⌃S、⌃E／⌃D、⌃R／⌃F | 低／中／高頻 EQ 加減 |
+| djay Pro | Q、W、E、R、T | 單曲模式跳到起始 Cue 或 Cue 1–4。加按 ⌥ 儲存目前位置 |
+
+Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工作區、所選歌曲或片段，整份 Session 會保留歌曲 Cue。參考 [Audition 官方快捷鍵](https://helpx.adobe.com/audition/desktop/keyboard-shortcuts/default-keyboard-shortcuts.html)與 [djay Pro 官方快捷鍵](https://help.algoriddim.com/user-manual/djay-pro-mac/settings/keyboard-mouse#default-keyboard-shortcuts)。
 
 貼上會從播放頭放置，保留多選片段的相對間距。點尺規上的標記可定位，右鍵可刪除標記。用上方工具列的磁鐵按鈕或 S 控制吸附。拖曳靠近第一拍、標記、片段邊界或拍格時，青色對齊線和提示會顯示吸附目標。吸附範圍會隨時間軸縮放調整。文字欄位保留系統的文字編輯快捷鍵。
 

@@ -164,6 +164,8 @@
 "移除方塊" = "Remove Clip";
 "回到原曲" = "Restore Original";
 "內建 VST3" = "Bundled VST3";
+"快捷鍵" = "Keyboard Shortcuts";
+"快捷鍵配置" = "Shortcut Layout";
 "讀取 Stem" = "Load Stems";
 "在本機分離原曲，供這首歌的各個片段使用。內建模型限非商業使用。" = "Separate this song locally for use across its clips. The bundled model is for noncommercial use only.";
 "切換聲部。右鍵可單獨試聽。" = "Toggle playback. Right-click to isolate a stem.";

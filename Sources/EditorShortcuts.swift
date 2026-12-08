@@ -1,17 +1,136 @@
 import AppKit
 import SwiftUI
 
+enum ShortcutAction: Equatable {
+    enum EQBand: Equatable { case low, mid, high }
+
+    case workspace
+    case seekEndpoint(forward: Bool)
+    case seekBoundary(forward: Bool, markersOnly: Bool)
+    case zoom(factor: Double)
+    case mark, split, play, syncTempo, toggleKeyLock, setDownbeat, toggleFX
+    case beatJump(forward: Bool)
+    case tempoStep(forward: Bool)
+    case gainStep(forward: Bool)
+    case eqStep(band: EQBand, forward: Bool)
+    case cue(slot: Int, set: Bool)
+
+    fileprivate var allowsRepeating: Bool {
+        switch self {
+        case .seekBoundary, .zoom, .beatJump, .tempoStep, .gainStep, .eqStep: true
+        default: false
+        }
+    }
+}
+
+enum ShortcutProfile: String, CaseIterable {
+    case beatBlocks, audition, djay
+
+    func action(for key: String?, keyCode: UInt16, modifiers: NSEvent.ModifierFlags,
+                editingTimeline: Bool) -> ShortcutAction? {
+        let modifiers = modifiers.intersection([.command, .shift, .option, .control])
+        switch self {
+        case .beatBlocks: return nil
+        case .audition:
+            return auditionAction(for: key, keyCode: keyCode, modifiers: modifiers, editingTimeline: editingTimeline)
+        case .djay:
+            return djayAction(for: key, keyCode: keyCode, modifiers: modifiers, editingTimeline: editingTimeline)
+        }
+    }
+
+    private func auditionAction(for key: String?, keyCode: UInt16, modifiers: NSEvent.ModifierFlags,
+                                editingTimeline: Bool) -> ShortcutAction? {
+        if modifiers.isEmpty {
+            switch keyCode {
+            case 115: return .seekEndpoint(forward: false) // Home
+            case 119: return .seekEndpoint(forward: true)  // End
+            case 67: return .mark                         // Keypad multiply
+            default: break
+            }
+            switch key {
+            case "1": return .workspace
+            case "=": return .zoom(factor: TimelineZoom.buttonFactor)
+            case "-": return .zoom(factor: 1 / TimelineZoom.buttonFactor)
+            case "m", "*": return .mark
+            default: return nil
+            }
+        }
+        if modifiers == .shift, key == "*" || keyCode == 28 { return .mark }
+        if modifiers == .command || modifiers == [.command, .option] {
+            let markersOnly = modifiers.contains(.option)
+            switch keyCode {
+            case 123: return .seekBoundary(forward: false, markersOnly: markersOnly)
+            case 124: return .seekBoundary(forward: true, markersOnly: markersOnly)
+            default: break
+            }
+            if !markersOnly, editingTimeline, key == "k" { return .split }
+        }
+        return nil
+    }
+
+    private func djayAction(for key: String?, keyCode: UInt16, modifiers: NSEvent.ModifierFlags,
+                             editingTimeline: Bool) -> ShortcutAction? {
+        if !editingTimeline, modifiers.isEmpty || modifiers == .option,
+           let key, let slot = ["q", "w", "e", "r", "t"].firstIndex(of: key) {
+            return .cue(slot: slot, set: modifiers == .option)
+        }
+        if modifiers.isEmpty {
+            switch key {
+            case "1": return .play
+            case "2": return .syncTempo
+            case "3": return .beatJump(forward: false)
+            case "4": return .beatJump(forward: true)
+            case "5": return .toggleFX
+            default: return nil
+            }
+        }
+        if modifiers == .option, key == "2" { return .setDownbeat }
+        if modifiers == .command {
+            if key == "=" || key == "+" || keyCode == 69 { return .zoom(factor: TimelineZoom.buttonFactor) }
+            if key == "-" || keyCode == 78 { return .zoom(factor: 1 / TimelineZoom.buttonFactor) }
+        }
+        if modifiers == [.command, .shift], key == "+" || keyCode == 24 {
+            return .zoom(factor: TimelineZoom.buttonFactor)
+        }
+        if modifiers == [.control, .option] {
+            switch key {
+            case "3": return .tempoStep(forward: false)
+            case "4": return .tempoStep(forward: true)
+            case "5": return .toggleKeyLock
+            default: return nil
+            }
+        }
+        if modifiers == .control {
+            switch key {
+            case "q": return .gainStep(forward: true)
+            case "a": return .gainStep(forward: false)
+            case "w": return .eqStep(band: .low, forward: true)
+            case "s": return .eqStep(band: .low, forward: false)
+            case "e": return .eqStep(band: .mid, forward: true)
+            case "d": return .eqStep(band: .mid, forward: false)
+            case "r": return .eqStep(band: .high, forward: true)
+            case "f": return .eqStep(band: .high, forward: false)
+            default: return nil
+            }
+        }
+        return nil
+    }
+}
+
 extension View {
     @MainActor
     func editorShortcuts(model: SessionModel, editingTimeline: Bool,
                          onSourcePlayback: @escaping () -> Void, onSourceMarker: @escaping () -> Void,
                          onSelectTool: @escaping (TimelineTool) -> Void, onGainLine: @escaping () -> Void,
-                         onTimelineZoom: @escaping (Double) -> Void, onToggleWorkspace: @escaping () -> Void) -> some View {
+                         onTimelineZoom: @escaping (Double) -> Void, onToggleWorkspace: @escaping () -> Void,
+                         profile: ShortcutProfile = .beatBlocks,
+                         onProfileAction: @escaping (ShortcutAction) -> Bool = { _ in false }) -> some View {
         background(alignment: .topLeading) {
             EditorKeyHandler(model: model, editingTimeline: editingTimeline,
                              onSourcePlayback: onSourcePlayback, onSourceMarker: onSourceMarker,
                              onSelectTool: onSelectTool, onGainLine: onGainLine,
-                             onTimelineZoom: onTimelineZoom, onToggleWorkspace: onToggleWorkspace)
+                             onTimelineZoom: onTimelineZoom, onToggleWorkspace: onToggleWorkspace,
+                             profile: profile, onProfileAction: onProfileAction)
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -28,6 +147,8 @@ private struct EditorKeyHandler: NSViewRepresentable {
     let onGainLine: () -> Void
     let onTimelineZoom: (Double) -> Void
     let onToggleWorkspace: () -> Void
+    let profile: ShortcutProfile
+    let onProfileAction: (ShortcutAction) -> Bool
 
     func makeNSView(context: Context) -> KeyMonitorView {
         let view = KeyMonitorView()
@@ -44,6 +165,8 @@ private struct EditorKeyHandler: NSViewRepresentable {
         nsView.onGainLine = onGainLine
         nsView.onTimelineZoom = onTimelineZoom
         nsView.onToggleWorkspace = onToggleWorkspace
+        nsView.profile = profile
+        nsView.onProfileAction = onProfileAction
     }
 
     static func dismantleNSView(_ nsView: KeyMonitorView, coordinator: Void) {
@@ -60,6 +183,8 @@ private final class KeyMonitorView: NSView {
     var onGainLine: () -> Void = {}
     var onTimelineZoom: (Double) -> Void = { _ in }
     var onToggleWorkspace: () -> Void = {}
+    var profile: ShortcutProfile = .beatBlocks
+    var onProfileAction: (ShortcutAction) -> Bool = { _ in false }
     private var monitor: Any?
 
     override func viewDidMoveToWindow() {
@@ -93,6 +218,11 @@ private final class KeyMonitorView: NSView {
 
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = shortcutCharacter(event)
+        if let action = profile.action(for: key, keyCode: event.keyCode, modifiers: modifiers,
+                                       editingTimeline: editingTimeline) {
+            if event.isARepeat && !action.allowsRepeating { return nil }
+            if onProfileAction(action) { return nil }
+        }
         if editingTimeline, modifiers.isEmpty || modifiers == .shift {
             // The keypad plus and Shift–Equal can arrive with different character payloads.
             if key == "+" || event.keyCode == 69 || (modifiers == .shift && event.keyCode == 24) {
@@ -171,7 +301,7 @@ private final class KeyMonitorView: NSView {
 
     private func shortcutCharacter(_ event: NSEvent) -> String? {
         if let character = event.charactersIgnoringModifiers?.lowercased(),
-           character.count == 1, character.first?.isASCII == true {
+           character.utf8.count == 1, let byte = character.utf8.first, (32...126).contains(byte) {
             return character
         }
         // Outside a text field, input methods such as Zhuyin expose a
@@ -179,16 +309,27 @@ private final class KeyMonitorView: NSView {
         switch event.keyCode {
         case 0: return "a"
         case 1: return "s"
+        case 2: return "d"
+        case 3: return "f"
         case 6: return "z"
         case 7: return "x"
         case 8: return "c"
         case 9: return "v"
         case 11: return "b"
         case 12: return "q"
+        case 13: return "w"
         case 14: return "e"
         case 15: return "r"
+        case 17: return "t"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 23: return "5"
+        case 24: return "="
         case 27: return "-"
         case 29, 82: return "0"
+        case 40: return "k"
         case 46: return "m"
         default: return nil
         }

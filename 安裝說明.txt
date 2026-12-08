@@ -1,15 +1,15 @@
-BeatBlocks Studio 0.9.3 安裝說明
+BeatBlocks Studio 0.9.4 安裝說明
 
 適用於 Apple 晶片 Mac，macOS 14 或更新版本。
 
-1. 從以下 GitHub 發行頁下載 BeatBlocks-Studio-v0.9.3-macOS.zip。
-   https://github.com/djsoung/beatblocks-studio/releases/tag/v0.9.3
-2. 解壓縮，把「BeatBlocks Studio.app」拖到 Finder 的「應用程式」。
+1. 從 GitHub 發行頁下載 BeatBlocks-Studio-v0.9.4-macOS.dmg。
+   https://github.com/djsoung/beatblocks-studio/releases
+2. 打開 DMG，把「BeatBlocks Studio.app」拖到「Applications（應用程式）」。
 3. 開啟 BeatBlocks Studio，把音檔拖進多軌時間軸。
 
 首次開啟
 
-本版尚未經 Apple 公證。若 macOS 顯示開發者無法驗證，核對 ZIP
+本版尚未經 Apple 公證。若 macOS 顯示開發者無法驗證，核對 DMG
 來自上方發行頁後，前往「系統設定 → 隱私權與安全性」，對
 BeatBlocks Studio 點「仍要打開」。Apple 的說明如下。
 https://support.apple.com/zh-tw/102445
@@ -42,3 +42,7 @@ https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_rofo
 按 E 顯示音量線，點一下線條加音量點。
 用指標工具時，可拖方塊的左右邊緣來裁短或拉長。
 在整首歌曲或完整的自動分段上按右鍵，可重新分析、重切或還原成整首。
+
+在齒輪的「快捷鍵配置」可選 Adobe Audition 或 djay Pro 配置。
+Adobe Audition 配置增加 Home／End、⌘方向鍵、⌘K 等編輯快捷鍵。
+djay Pro 配置增加按拍跳轉、變速、音高鎖定、EQ 和單曲 Cue 快捷鍵。

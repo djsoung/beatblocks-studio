@@ -175,8 +175,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>BeatBlocks Studio</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.9.3</string>
-    <key>CFBundleVersion</key><string>15</string>
+    <key>CFBundleShortVersionString</key><string>0.9.4</string>
+    <key>CFBundleVersion</key><string>16</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

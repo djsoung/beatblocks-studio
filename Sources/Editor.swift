@@ -86,6 +86,8 @@ private struct Editor: View {
     @State private var tool: TimelineTool = .pointer
     @State private var sourceCursor = 0.0
     @State private var sourceFocus: TimelineFocus?
+    @State private var sourceZoomRequest: SourceZoomRequest?
+    @AppStorage("beatblocks.shortcutProfile") private var shortcutProfile: ShortcutProfile = .beatBlocks
     @AppStorage("beatblocks.sourceDJControls") private var sourceDJControlsVisible = false
     @State private var sourceOriginal = false
     @State private var sourceDJSettings: [UUID: SourceAuditionSettings] = [:]
@@ -244,7 +246,8 @@ private struct Editor: View {
                          onSourcePlayback: toggleSourcePlayback, onSourceMarker: markSource,
                          onSelectTool: { tool = $0 }, onGainLine: toggleGainLineEditing,
                          onTimelineZoom: adjustTimelineZoom,
-                         onToggleWorkspace: { mode = mode == .multitrack ? .source : .multitrack })
+                         onToggleWorkspace: toggleWorkspaceMode,
+                         profile: shortcutProfile, onProfileAction: performProfileShortcut)
         .dropDestination(for: URL.self, action: placeDroppedAudio, isTargeted: { externalAudioHover = $0 })
         .task(id: model.session.sources.map(\.id)) { await loadWaveforms() }
 
@@ -487,7 +490,7 @@ private struct Editor: View {
     private var sourceWorkstation: some View {
         VStack(spacing: 0) {
             SourceWorkspace(model: model, envelope: model.sourceID.flatMap { waveforms[$0] },
-                            cursor: sourceCursor, focus: sourceFocus, onSeek: seekSource,
+                            cursor: sourceCursor, focus: sourceFocus, zoomRequest: sourceZoomRequest, onSeek: seekSource,
                             showDJControls: $sourceDJControlsVisible,
                             djSettings: activeSourceDJSettings, isOriginal: sourceOriginal,
                             onOriginal: { original in
@@ -569,6 +572,151 @@ private struct Editor: View {
     private func markSource() {
         guard let id = model.sourceID else { return }
         model.addSourceMarker(id, at: sourceCursor)
+    }
+
+    private func toggleWorkspaceMode() {
+        mode = mode == .multitrack ? .source : .multitrack
+    }
+
+    private var currentSourcePosition: Double {
+        sourceAuditioning ? (model.sourcePreviewElapsed ?? sourceCursor) : sourceCursor
+    }
+
+    private func seekFromShortcut(_ target: Double?) -> Bool {
+        guard let target else { return false }
+        if mode == .source {
+            seekSource(target)
+            sourceFocus = TimelineFocus(time: sourceCursor)
+        } else {
+            model.seek(target)
+            timelineFocus = TimelineFocus(time: model.playhead)
+        }
+        return true
+    }
+
+    private func performProfileShortcut(_ action: ShortcutAction) -> Bool {
+        let sourceMode = mode == .source
+        switch action {
+        case .workspace:
+            toggleWorkspaceMode()
+        case .seekEndpoint(let forward):
+            return seekFromShortcut(model.seekShortcutEndpoint(forward: forward, sourceMode: sourceMode))
+        case .seekBoundary(let forward, let markersOnly):
+            return seekFromShortcut(model.seekShortcutBoundary(forward: forward, markersOnly: markersOnly,
+                sourceMode: sourceMode, sourcePosition: sourceMode ? currentSourcePosition : nil))
+        case .zoom(let factor):
+            if sourceMode {
+                guard model.selectedSource != nil else { return false }
+                sourceZoomRequest = SourceZoomRequest(factor: factor)
+            } else { adjustTimelineZoom(by: factor) }
+        case .mark:
+            if sourceMode {
+                guard let id = model.sourceID else { return false }
+                model.addSourceMarker(id, at: currentSourcePosition)
+            } else { model.addMarker() }
+        case .split:
+            guard !sourceMode, model.selectedClip != nil else { return false }
+            model.splitAtPlayhead()
+        case .play:
+            if sourceMode {
+                guard model.selectedSource != nil else { return false }
+                toggleSourcePlayback()
+            } else {
+                guard model.session.duration > 0 || model.previewingSource else { return false }
+                model.togglePlayback()
+            }
+        case .beatJump(let forward):
+            return jumpBeat(forward: forward)
+        case .syncTempo:
+            guard !sourceMode, model.selectedClipIDs.count == 2, let active = model.selectedClip,
+                  let reference = model.selectedClips.first(where: { $0.id != active.id }) else { return false }
+            model.syncSelectedTempo(to: reference.id)
+        case .tempoStep(let forward):
+            return adjustShortcutTempo(forward ? 0.1 : -0.1)
+        case .toggleKeyLock:
+            if sourceMode { return editSourceDJFromShortcut { $0.preservePitch.toggle() } }
+            guard let clip = model.selectedClip else { return false }
+            model.setSelectedPlayback(preservePitch: !clip.preservePitch)
+        case .setDownbeat:
+            return setDownbeatFromShortcut()
+        case .gainStep(let forward):
+            let step = forward ? 0.025 : -0.025
+            if sourceMode { return editSourceDJFromShortcut { $0.volume = min(1.5, max(0, $0.volume + step)) } }
+            guard let track = model.selectedTrack else { return false }
+            model.setTrackDJVolume(track.volume + step, on: track.id)
+        case .eqStep(let band, let forward):
+            let key: WritableKeyPath<TrackDJMixer, Double>
+            switch band {
+            case .low: key = \.lowDB
+            case .mid: key = \.midDB
+            case .high: key = \.highDB
+            }
+            let step = forward ? 1.0 : -1.0
+            if sourceMode { return editSourceDJFromShortcut { $0.mixer[keyPath: key] += step } }
+            guard let track = model.selectedTrack else { return false }
+            var mixer = track.djMixer
+            mixer[keyPath: key] += step
+            model.setTrackDJMixer(mixer, on: track.id)
+        case .toggleFX:
+            guard !sourceMode, let track = model.selectedTrack, var effect = track.effect else { return false }
+            effect.bypassed.toggle()
+            model.setTrackEffect(effect, on: track.id)
+        case .cue(let slot, let set):
+            guard sourceMode, let sourceID = model.sourceID else { return false }
+            if set { model.setDJCueTime(currentSourcePosition, slot: slot, for: sourceID) }
+            else { return seekFromShortcut(model.djCueTime(slot, for: sourceID)) }
+        }
+        return true
+    }
+
+    private func jumpBeat(forward: Bool) -> Bool {
+        let bpm: Double?
+        let position: Double
+        if mode == .source {
+            bpm = model.selectedSource?.bpm
+            position = currentSourcePosition
+        } else {
+            let clip = model.selectedClip ?? model.selectedTrack?.clips.last {
+                $0.position <= model.playhead && model.playhead < $0.finish
+            }
+            bpm = clip.flatMap { model.effectiveBPM(for: $0) }
+            position = min(model.playbackDuration, model.playhead)
+        }
+        guard let bpm, bpm.isFinite, bpm > 0 else { return false }
+        return seekFromShortcut(position + (forward ? 60 : -60) / bpm)
+    }
+
+    private func adjustShortcutTempo(_ step: Double) -> Bool {
+        if mode == .source {
+            guard let bpm = model.selectedSource?.bpm, bpm.isFinite, bpm > 0 else { return false }
+            return editSourceDJFromShortcut { $0.rate = min(2, max(0.5, $0.rate + step / bpm)) }
+        }
+        guard let clip = model.selectedClip, let bpm = model.media(clip.source)?.bpm,
+              bpm.isFinite, bpm > 0 else { return false }
+        model.setClipBPM(min(bpm * 2, max(bpm * 0.5, bpm * clip.rate + step)), on: clip.id)
+        return true
+    }
+
+    private func editSourceDJFromShortcut(_ edit: (inout SourceAuditionSettings) -> Void) -> Bool {
+        guard let sourceID = model.sourceID else { return false }
+        var settings = activeSourceDJSettings
+        edit(&settings)
+        settings.mixer = settings.mixer.normalized
+        sourceDJSettings[sourceID] = settings
+        let wasVisible = sourceDJControlsVisible
+        sourceDJControlsVisible = true
+        sourceOriginal = false
+        if wasVisible { refreshSourceAudition() }
+        return true
+    }
+
+    private func setDownbeatFromShortcut() -> Bool {
+        guard let source = mode == .source ? model.selectedSource : model.selectedClip.flatMap({ model.media($0.source) }),
+              let bpm = source.bpm else { return false }
+        let time = mode == .source ? currentSourcePosition : model.sourceTimeAtPlayhead(for: source.id)
+        guard let time, time >= 0, time < source.duration else { return false }
+        model.updateBeatGrid(source.id, bpm: bpm, firstBeat: time)
+        return true
     }
 
     private var snapButton: some View {

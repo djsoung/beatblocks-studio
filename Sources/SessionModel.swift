@@ -25,6 +25,7 @@ struct SourceMedia: Identifiable, Codable, Sendable {
     var beatGridDiagnostics: BeatGridDiagnostics?
     var stemPaths: [String: String]?
     var sourceMarkers: [SessionMarker]?
+    var djCueTimes: [Double?]?
     var segments: [SourceSegment]
     var waveform: [Float]
     var label: String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
@@ -1795,6 +1796,69 @@ final class SessionModel: ObservableObject {
         }
         guard matches.count == 1, let clip = matches.first else { return nil }
         return min(clip.end, clip.start + (time - clip.position) * clip.rate)
+    }
+
+    func seekShortcutEndpoint(forward: Bool, sourceMode: Bool) -> Double? {
+        if sourceMode {
+            guard let source = selectedSource, source.duration.isFinite, source.duration > 0 else { return nil }
+            return forward ? source.duration : 0
+        }
+        guard session.duration > 0 || !session.markers.isEmpty else { return nil }
+        let lastMarker = session.markers.lazy.map(\.time).filter { $0.isFinite && $0 >= 0 }.max() ?? 0
+        let playbackEnd = playbackDuration
+        return forward ? boundedPosition(max(playbackEnd.isFinite ? playbackEnd : 0, lastMarker)) : 0
+    }
+
+    func seekShortcutBoundary(forward: Bool, markersOnly: Bool, sourceMode: Bool,
+                              sourcePosition: Double? = nil) -> Double? {
+        guard let end = seekShortcutEndpoint(forward: true, sourceMode: sourceMode) else { return nil }
+        let cursor: Double
+        var targets: [Double]
+        if sourceMode {
+            guard let source = selectedSource else { return nil }
+            cursor = sourcePosition ?? sourcePreviewElapsed ?? 0
+            targets = (source.sourceMarkers ?? []).map(\.time)
+            if !markersOnly { targets += source.segments.flatMap { [$0.start, $0.end] } }
+        } else {
+            cursor = currentTimelineTime
+            targets = session.markers.map(\.time)
+            for clip in session.tracks.flatMap(\.clips) {
+                let sourceMarkers = media(clip.source)?.sourceMarkers ?? []
+                targets += sourceMarkers.compactMap { marker in
+                    guard marker.time >= clip.start, marker.time < clip.end else { return nil }
+                    return clip.position + (marker.time - clip.start) / clip.rate
+                }
+                if !markersOnly { targets += [clip.position, clip.finish] }
+            }
+        }
+        guard cursor.isFinite else { return nil }
+        if !markersOnly { targets += [0, end] }
+        let valid = targets.lazy.filter { $0.isFinite && (0...end).contains($0) }
+        let tolerance = 0.000_001
+        return forward ? valid.filter { $0 > cursor + tolerance }.min()
+            : valid.filter { $0 < cursor - tolerance }.max()
+    }
+
+    func djCueTime(_ slot: Int, for sourceID: UUID) -> Double? {
+        guard (0...4).contains(slot), let source = media(sourceID), source.duration.isFinite,
+              let cues = source.djCueTimes, cues.indices.contains(slot),
+              let time = cues[slot], time.isFinite, time >= 0, time <= source.duration else { return nil }
+        return time
+    }
+
+    func setDJCueTime(_ seconds: Double?, slot: Int, for sourceID: UUID) {
+        guard busy == nil, (0...4).contains(slot),
+              let index = session.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+        let source = session.sources[index]
+        if let seconds, !source.duration.isFinite || !seconds.isFinite || seconds < 0 || seconds > source.duration { return }
+        var cues = Array((source.djCueTimes ?? []).prefix(5))
+        cues += Array(repeating: nil, count: 5 - cues.count)
+        guard cues[slot] != seconds else { return }
+        cues[slot] = seconds
+        let savedCues = cues.contains { $0 != nil } ? cues : nil
+        change(label: seconds == nil ? "清除 DJ Cue 點" : "設定 DJ Cue 點", affectsAudio: false) {
+            $0.sources[index].djCueTimes = savedCues
+        }
     }
 
     func addMarker() {

@@ -71,6 +71,7 @@ struct AppSettingsView: View {
     @AppStorage("beatblocks.exportFormat") private var preferredExport: SessionExportFormat = .wav
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
     @AppStorage("beatblocks.trackHeight") private var laneHeight = 112.0
+    @AppStorage("beatblocks.shortcutProfile") private var shortcutProfile: ShortcutProfile = .beatBlocks
 
     var body: some View {
         Form {
@@ -89,6 +90,13 @@ struct AppSettingsView: View {
             Section("多軌剪輯") {
                 Toggle("拍點吸附（S）", isOn: $model.beatSnap)
                 Toggle("疑似跑拍警告", isOn: $timingAlertsEnabled)
+            }
+            Section("快捷鍵") {
+                Picker("快捷鍵配置", selection: $shortcutProfile) {
+                    Text(verbatim: "BeatBlocks").tag(ShortcutProfile.beatBlocks)
+                    Text(verbatim: "Adobe Audition").tag(ShortcutProfile.audition)
+                    Text(verbatim: "djay Pro").tag(ShortcutProfile.djay)
+                }
             }
             Section("輸出") {
                 Picker("預設匯出格式", selection: $preferredExport) {

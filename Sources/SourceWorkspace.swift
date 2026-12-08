@@ -1,10 +1,16 @@
 import SwiftUI
 
+struct SourceZoomRequest: Identifiable {
+    let id = UUID()
+    let factor: Double
+}
+
 struct SourceWorkspace: View {
     @ObservedObject var model: SessionModel
     let envelope: AudioEnvelope?
     let cursor: Double
     let focus: TimelineFocus?
+    let zoomRequest: SourceZoomRequest?
     let onSeek: (Double) -> Void
     @Binding var showDJControls: Bool
     let djSettings: SourceAuditionSettings
@@ -52,6 +58,11 @@ struct SourceWorkspace: View {
                         }
                         GeometryReader { plot in
                             waveform(for: source, in: plot.size, scale: scale, limits: limits)
+                        }
+                    }
+                    .onChange(of: zoomRequest?.id) { _, _ in
+                        if let zoomRequest {
+                            resizeWaveform(to: scale * zoomRequest.factor, source: source, limits: limits)
                         }
                     }
                 }
