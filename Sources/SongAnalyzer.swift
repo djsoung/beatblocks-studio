@@ -534,10 +534,15 @@ enum SongAnalyzer {
 
     static func phraseAlignedSections(_ sections: [SectionSuggestion], duration: Double,
                                       bpm: Double?, firstBeat: Double) -> [SectionSuggestion] {
+        let sections = sections.map { section in
+            section.title == "尾段"
+                ? SectionSuggestion(title: "段落", start: section.start, end: section.end) : section
+        }
         guard let bpm, bpm.isFinite, (20...400).contains(bpm), duration.isFinite, duration > 0,
               firstBeat.isFinite, firstBeat >= 0, firstBeat < duration else { return sections }
 
         let barDuration = 240 / bpm
+        let precision = 0.000_001
         let phase = firstBeat.truncatingRemainder(dividingBy: barDuration)
         let gridStart = abs(barDuration - phase) < 0.000_000_001 ? 0 : phase
         let firstTitle = sections.first?.title ?? "段落"
@@ -553,7 +558,11 @@ enum SongAnalyzer {
                 anchors.append((bar, section.title))
             }
         }
-        anchors.append((wholeBars, ""))
+        let lastAnchor = anchors.last?.bar ?? 0
+        let hasRemainder = duration - (gridStart + Double(wholeBars) * barDuration) > precision
+        let lastCompleteBar = hasRemainder && (wholeBars - lastAnchor).isMultiple(of: 2) == false
+            ? wholeBars - 1 : wholeBars
+        anchors.append((lastCompleteBar, ""))
 
         // Keep the structural boundaries, then use the fewest permitted phrases between them.
         let phraseLengths = [16, 8, 4, 2, 1] // Bars, each containing four beats.
@@ -563,10 +572,18 @@ enum SongAnalyzer {
             while let length = phraseLengths.first(where: { $0 <= next.bar - bar }) {
                 let start = result.last?.end ?? 0
                 bar += length
-                // Attach unmetered opening audio and the remaining tail to the edge clips.
-                let end = bar == wholeBars ? duration : gridStart + Double(bar) * barDuration
+                let end = min(duration, gridStart + Double(bar) * barDuration)
                 result.append(SectionSuggestion(title: anchor.title, start: start, end: end))
             }
+        }
+        // Keep the audio from the last complete eight-count through the end as its own section.
+        guard let last = result.last else {
+            return [SectionSuggestion(title: firstTitle, start: 0, end: duration)]
+        }
+        if duration - last.end > precision {
+            result.append(SectionSuggestion(title: "段落", start: last.end, end: duration))
+        } else if last.end != duration {
+            result[result.count - 1] = SectionSuggestion(title: last.title, start: last.start, end: duration)
         }
         return result
     }
@@ -697,7 +714,7 @@ enum SongAnalyzer {
             } else if repeating.contains(i) {
                 title = "副歌"
             } else if i == count - 1 && (end - start <= 24 || signatures[i][0] < -0.7) {
-                title = "尾段"
+                title = "段落"
             } else if count >= 3 && (i == 1 || matchesVerse(i)) {
                 title = "主歌"
             } else if let firstChorus, let lastChorus,

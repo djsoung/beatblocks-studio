@@ -108,14 +108,14 @@ func verifyAnalysis(_ audio: SongAudio, name: String, cues: [Double] = []) throw
     return result
 }
 
-func checkWAV(_ url: URL, duration: Double) throws -> SongAudio {
+func checkWAV(_ url: URL, duration: Double, allowSilence: Bool = false) throws -> SongAudio {
     let output = try AudioIO.load(url)
     try require(abs(output.duration - duration) < 0.003, "Unexpected WAV duration \(output.duration), expected \(duration)")
     try require(!output.channels.isEmpty, "Missing WAV channels")
     let peak = output.channels.reduce(Float(0)) { overall, channel in
         max(overall, channel.reduce(Float(0)) { max($0, abs($1)) })
     }
-    try require(peak.isFinite && peak > 0 && peak <= 1.001, "Invalid WAV peak \(peak)")
+    try require(peak.isFinite && (allowSilence || peak > 0) && peak <= 1.001, "Invalid WAV peak \(peak)")
     return output
 }
 
@@ -213,6 +213,70 @@ func checkAnchoredFadeAudio(in directory: URL) throws {
     print("Crossfade DSP: fixed window only, smooth sample weights and complete timeline duration verified")
 }
 
+@MainActor
+func checkFadeCurveEditing(in directory: URL) async throws {
+    let sampleRate = 48_000.0
+    let sourceLength = 3.0
+    let whole = RenderClip(start: 0, end: sourceLength, fadeIn: 0, fadeOut: 0, crossfade: 0)
+    let clips = try [Float(0.2), Float(0.6)].enumerated().map { index, amplitude -> SourceMedia in
+        let source = SongAudio(sampleRate: sampleRate, channels: [[Float](repeating: amplitude, count: Int(sourceLength * sampleRate))])
+        let file = directory.appendingPathComponent("fade-curve-source-\(index).wav")
+        _ = try AudioIO.render(source, clips: [whole], to: file)
+        return SourceMedia(path: file.path, duration: sourceLength, bpm: 120, firstBeat: 0, segments: [], waveform: [])
+    }
+    let outgoing = TimelineClip(source: clips[0].id, title: "Outgoing", start: 0, end: 3)
+    let incoming = TimelineClip(source: clips[1].id, title: "Incoming", start: 0, end: 3, position: 2)
+    let lane = TrackLane(name: "Curves", clips: [outgoing, incoming])
+    let document = directory.appendingPathComponent("fade-curves.beatblocks")
+    try JSONEncoder().encode(MusicSession(sources: clips, tracks: [lane])).write(to: document)
+    let model = SessionModel()
+    model.openSession(document)
+    try await settled(model)
+    try require(model.session.tracks[0].clips.allSatisfy {
+        $0.fadeInBend == nil && $0.fadeOutBend == nil && $0.crossfadeBend == nil
+    }, "A legacy fade without curve keys must load neutral")
+
+    model.adjustClipFade(outgoing.id, leading: true, seconds: 0.8, bend: -1)
+    model.adjustClipFade(incoming.id, leading: false, seconds: 0.6, bend: -1)
+    let preview = model.crossfadePreview(on: lane.id, incoming: incoming.id, seconds: 0.6, bend: 5)
+    try require(abs((preview?.duration ?? 0) - 0.6) < 0.000_001 && preview?.bend == 1,
+                "Crossfade preview did not clamp the curve and retain the proposed width")
+    model.resizeCrossfade(on: lane.id, incoming: incoming.id, seconds: 0.6, bend: 1)
+    model.resizeCrossfade(on: lane.id, incoming: incoming.id, seconds: 0.5)
+    try require(model.crossfadeWindows(in: model.session.tracks[0]).first?.bend == 1,
+                "Resizing an existing fade must retain its curve")
+    model.undo()
+    let timeline = model.session.tracks[0].clips
+    try require(timeline.map(\.position) == [0, 2] && timeline.map(\.start) == [0, 0]
+                && timeline.map(\.end) == [3, 3] && abs((timeline[1].crossfadeWidth ?? 0) - 0.6) < 0.000_001,
+                "Fade edits or their undo changed a clip's placement or bounds")
+    let mixURL = directory.appendingPathComponent("fade-curves-mix.wav")
+    _ = try AudioIO.mix(model.mixInputs(), to: mixURL)
+    let mix = try checkWAV(mixURL, duration: 5)
+    // A midpoint at bend −1 first warps to 0.25, then smoothstep yields 0.15625.
+    let samples: [(Double, Float)] = [(0.4, 0.03125), (2.5, 0.5375), (4.7, 0.09375)]
+    for (time, expected) in samples {
+        try require(mix.channels.allSatisfy { abs($0[Int(time * sampleRate)] - expected) < 0.002 },
+                    "Rendered fade curve differed from the expected amplitude at \(time)s")
+    }
+    let previewURL = directory.appendingPathComponent("fade-curves-clip.wav")
+    if let source = model.sourceAudio(clips[0].id) {
+        let clip = RenderClip(start: 0, end: 3, fadeIn: timeline[0].fadeIn, fadeOut: 0, crossfade: 0,
+                              fadeInBend: timeline[0].fadeInBend ?? 0)
+        _ = try AudioIO.render(source, clips: [clip], to: previewURL)
+        let audition = try checkWAV(previewURL, duration: 3)
+        try require(abs(audition.channels[0][Int(0.4 * sampleRate)] - samples[0].1) < 0.002,
+                    "Clip audition's single-source render ignored the fade curve")
+    } else {
+        throw CheckFailure(message: "Missing fixture source for fade audition")
+    }
+    model.save()
+    let saved = try JSONDecoder().decode(MusicSession.self, from: Data(contentsOf: document)).tracks[0].clips
+    try require(saved[0].fadeInBend == -1 && saved[1].fadeOutBend == -1 && saved[1].crossfadeBend == 1,
+                "Edge and crossfade curves did not save together")
+    print("Fade editing: fixed clip positions, preview and undo, legacy decode, saved curves and WAV samples verified")
+}
+
 func toneFrequency(_ audio: SongAudio) -> Double {
     guard let channel = audio.channels.first else { return 0 }
     let first = Int(0.6 * audio.sampleRate)
@@ -264,6 +328,85 @@ func settled(_ model: SessionModel, allowingError: Bool = false) async throws {
         try await Task.sleep(for: .milliseconds(25))
     }
     if !allowingError, let error = model.error { throw CheckFailure(message: error) }
+}
+
+@MainActor
+private func checkPlaybackClock(in directory: URL) async throws {
+    let sourceURL = directory.appendingPathComponent("transport-clock.wav")
+    let sampleRate = 48_000.0
+    let duration = 3.0
+    let tone = (0..<Int(sampleRate * duration)).map { frame in
+        Float(0.01 * sin(2 * .pi * 220 * Double(frame) / sampleRate))
+    }
+    let audio = SongAudio(sampleRate: sampleRate, channels: [tone, tone])
+    _ = try AudioIO.render(audio, clips: [
+        RenderClip(start: 0, end: duration, fadeIn: 0.01, fadeOut: 0.01, crossfade: 0)
+    ], to: sourceURL)
+    let source = SourceMedia(path: sourceURL.path, duration: duration, bpm: 120, firstBeat: 0,
+                             beatGridCalibrated: true, segments: [], waveform: [])
+    let clip = TimelineClip(source: source.id, title: "Transport Clock", start: 0, end: duration)
+    let track = TrackLane(name: "Transport Clock", clips: [clip])
+    let session = MusicSession(sources: [source], tracks: [track])
+    let sessionURL = directory.appendingPathComponent("transport-clock.beatblocks")
+    try JSONEncoder().encode(session).write(to: sessionURL)
+
+    let model = SessionModel()
+    defer { model.stop() }
+    model.openSession(sessionURL)
+    try await settled(model)
+    model.playhead = 0.25
+    try require(model.playhead == 0.25, "Direct playhead placement at rest was not preserved")
+    model.play()
+    try await settled(model, allowingError: true)
+    guard model.playing else {
+        try require(model.error != nil, "Playback-clock fixture neither started nor reported an audio-output error")
+        print("Playback clock: audio output unavailable, transport cadence unverified")
+        return
+    }
+
+    let start = model.playhead
+    let advanceDeadline = ContinuousClock.now + .seconds(1)
+    while model.playhead < start + 0.06, ContinuousClock.now < advanceDeadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try require(model.playing && model.playhead >= start + 0.06,
+                "Timeline playback position did not advance without a display or meter tick")
+
+    var sessionChanges = 0
+    let changes = model.objectWillChange.sink { sessionChanges += 1 }
+    for _ in 0..<5 {
+        model.tick()
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    changes.cancel()
+    try require(sessionChanges == 0,
+                "Ordinary playback or meter ticks invalidated the entire Session model")
+    try require(model.playbackMeters.tracks[track.id]?.contains(where: { $0 > -60 }) == true,
+                "The isolated track meter did not receive the fixture's audio peak")
+
+    model.seek(1.25)
+    let beforePause = model.playhead
+    try require(abs(beforePause - 1.25) < 0.10, "Seeking while playing did not move the active audio clock")
+    model.play()
+    let paused = model.playhead
+    try require(!model.playing && abs(paused - beforePause) < 0.08,
+                "Pausing did not keep the position of the active audio clock")
+    try await Task.sleep(for: .milliseconds(50))
+    model.tick()
+    try require(model.playhead == paused, "The playback clock advanced while paused")
+
+    model.play()
+    try require(model.playing && abs(model.playhead - paused) < 0.10,
+                "Resuming did not use the paused playback position")
+    model.seek(duration - 0.12)
+    let finishDeadline = ContinuousClock.now + .seconds(2)
+    while model.playing, ContinuousClock.now < finishDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+        model.tick()
+    }
+    try require(!model.playing && !model.previewingSource && model.playhead == 0,
+                "Natural timeline completion did not stop and return the playhead to the start")
+    print("Playback clock: advances without UI ticks, isolated meter updates, seek, pause, resume and natural end verified")
 }
 
 @MainActor
@@ -340,6 +483,13 @@ func checkSessionModel(_ audio: SongAudio, in directory: URL) async throws {
         prior.removeValue(forKey: "beatLockSetting")
         return prior
     }
+    var legacyArrangement = ArrangementProject()
+    legacyArrangement.pads[0] = ArrangementSample(sourceID: media.id, start: 0, end: 0.5)
+    let finalBarHit = ArrangementHit(pad: 0, step: 127)
+    let scene = ArrangementScene(name: "場景 1", bars: 8, hits: [finalBarHit], autoNamed: true)
+    legacyArrangement.scenes = [scene]
+    legacyArrangement.song = [ArrangementSongEntry(sceneID: scene.id, repeats: 2)]
+    priorDocument["arrangement"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacyArrangement))
     try JSONSerialization.data(withJSONObject: priorDocument).write(to: path)
     let reopened = SessionModel()
     reopened.openSession(path)
@@ -352,6 +502,8 @@ func checkSessionModel(_ audio: SongAudio, in directory: URL) async throws {
     reopened.editTrack(extra) { $0.volume = 0.6 }
     reopened.save()
     let saved = try JSONDecoder().decode(MusicSession.self, from: Data(contentsOf: path))
+    try require(saved.arrangement == legacyArrangement,
+                "Saving without the arrangement workspace lost legacy pads, an eight-bar scene, or its song order")
     try require(saved.tracks[1].volume == 0.6 && !reopened.dirty,
                 "Saving the reopened project did not persist the track gain")
     try require(reopened.session.tracks.allSatisfy(\.beatLocked), "Older sessions did not get the intended beat-lock default")
@@ -385,6 +537,14 @@ func checkSessionModel(_ audio: SongAudio, in directory: URL) async throws {
 
 @MainActor
 func checkEightCountSelection(_ model: SessionModel, media: SourceMedia, segment: SourceSegment) throws {
+    let exact = SongAnalyzer.phraseAlignedSections(
+        [SectionSuggestion(title: "尾段", start: 0, end: 18)], duration: 18, bpm: 120, firstBeat: 0)
+    let slightlyLonger = SongAnalyzer.phraseAlignedSections(
+        [SectionSuggestion(title: "尾段", start: 0, end: 18.015)], duration: 18.015, bpm: 120, firstBeat: 0)
+    try require(exact.map(\.end) == [16, 18] && slightlyLonger.map(\.end) == [16, 18.015]
+                && slightlyLonger.last?.start == 16 && (exact + slightlyLonger).allSatisfy { $0.title == "段落" },
+                "Auto slicing lost a complete four-beat ending or attached the fractional section to a complete phrase")
+
     guard let bpm = media.bpm, bpm > 0 else { throw CheckFailure(message: "Eight-count fixture needs a tempo") }
     let beat = 60 / bpm
     let gridStart = media.firstBeat + 4 * beat
@@ -414,6 +574,34 @@ func checkEightCountSelection(_ model: SessionModel, media: SourceMedia, segment
     for (first, second) in zip(slices, slices.dropFirst()) {
         try require(abs(first.end - second.start) < 0.0001, "Eight-count boundaries have a gap or overlap")
     }
+
+    model.editClip(original.id) { clip in
+        clip.end = gridStart + 32 * beat + 0.015
+        clip.rate = 1.25
+        clip.preservePitch = false
+        clip.gainDB = -3
+        clip.fadeIn = 0.12
+        clip.fadeOut = 0.009
+        clip.fadeOutBend = 0.3
+    }
+    guard let configured = model.selectedClip else { throw CheckFailure(message: "Missing remainder split fixture") }
+    let splitBoundary = gridStart + 32 * beat
+    model.keepEightCounts([5])
+    try require(model.selectedClip == configured, "The fractional section was accepted as a whole eight-count")
+    model.splitEightCountRemainder()
+    let split = model.session.tracks.first { $0.id == track }?.clips.filter { $0.id != neighbor.id } ?? []
+    try require(split.count == 2 && split[0].id == configured.id && split[0].position == configured.position
+                && abs(split[0].end - splitBoundary) < 0.000_001 && split[1].start == split[0].end
+                && split[1].end == configured.end && split[1].position == split[0].finish
+                && split[1].title == "段落" && split[0].splitGroup == split[1].splitGroup
+                && split.allSatisfy { $0.rate == configured.rate && $0.preservePitch == configured.preservePitch
+                    && $0.gainDB == configured.gainDB }
+                && split[0].fadeIn == configured.fadeIn && split[1].fadeOut == configured.fadeOut
+                && split[1].fadeOutBend == configured.fadeOutBend,
+                "Splitting the short section changed audio coverage, placement, or existing clip settings")
+    model.undo()
+    try require(model.selectedClip == configured, "Undo did not restore the combined clip after the split")
+    model.undo()
 
     let cases: [(indexes: Set<Int>, retained: [ClosedRange<Int>])] = [
         ([1, 2], [1...2]),
@@ -454,7 +642,7 @@ func checkEightCountSelection(_ model: SessionModel, media: SourceMedia, segment
     try require(unlocked.count == 2 && unlocked[0].finish - unlocked[1].position > 0
                 && unlocked[0].finish - unlocked[1].position <= 0.025,
                 "Unlocking a lane did not allow a short crossfade between separated eight-counts")
-    print("Eight counts: pickup, partial tail, 1+2, 3+4, 1+4, locked duration, unlocked splice and undo verified")
+    print("Eight counts: separate fractional ending, exact four-beat endings, clip settings, selected runs and undo verified")
 }
 
 @MainActor
@@ -1135,7 +1323,18 @@ func checkImportRedo(_ source: URL, in directory: URL) async throws {
     let after = try checkWAV(restored, duration: media.duration)
     try require(before.channels == after.channels,
                 "Undo and redo changed the imported song's samples or lost its cached audio")
-    print("Import redo: two undo/redo steps, cached audio with source unavailable, waveform/render equality verified")
+    model.undo()
+    model.undo()
+    try require(model.session.sources.isEmpty && model.canRedo && model.sourceAudio(media.id) != nil,
+                "An import still in redo history lost its cached audio")
+    var dirtyPublications = 0
+    let observation = model.$dirty.dropFirst().sink { _ in dirtyPublications += 1 }
+    defer { observation.cancel() }
+    let scene = model.addArrangementScene()
+    try require(scene != nil && model.dirty && !model.canRedo && model.sourceAudio(media.id) == nil
+                && dirtyPublications == 0,
+                "A new arrangement edit should drop abandoned import audio without repeating the dirty status")
+    print("Import redo: cached audio retained with source unavailable, render equality and cache release after a new edit verified")
 }
 
 @MainActor
@@ -1278,6 +1477,82 @@ func checkManualCrossfade(_ model: SessionModel, song: SourceMedia) throws {
                 && abs((model.session.tracks.last?.overlap(before: 1) ?? -1) - 0.5) < 0.0001,
                 "Undo did not remove the authored crossfade window while retaining the original overlap")
     print("Crossfade: actual overlap, anchored width/clamp, both fixed clip positions, unaffected lane and undo verified")
+}
+
+@MainActor
+func checkAutomaticCrossfadeAnchors(in directory: URL) async throws {
+    let rate = 48_000.0
+    let audio = SongAudio(sampleRate: rate, channels: [[Float](repeating: 0.1, count: Int(8 * rate))])
+    let sourceURL = directory.appendingPathComponent("auto-crossfade-source.wav")
+    let whole = RenderClip(start: 0, end: 8, fadeIn: 0, fadeOut: 0, crossfade: 0)
+    _ = try AudioIO.render(audio, clips: [whole], to: sourceURL)
+    let section = SourceSegment(title: "Append", start: 4, end: 5)
+    let source = SourceMedia(path: sourceURL.path, duration: 8, bpm: nil, firstBeat: 0,
+                             segments: [section], waveform: [])
+    func clip(_ title: String, at time: Double, duration: Double = 1) -> TimelineClip {
+        TimelineClip(source: source.id, title: title, start: 0, end: duration, position: time)
+    }
+    let fixedLeft = clip("Fixed outgoing", at: 8, duration: 4)
+    let fixedRight = clip("Fixed incoming", at: 11, duration: 4)
+    let overlapLeft = clip("Overlap outgoing", at: 19, duration: 4)
+    let overlapRight = clip("Overlap incoming", at: 22.5, duration: 4)
+    let crossLeft = clip("Cross-track outgoing", at: 35, duration: 4)
+    let crossRight = clip("Cross-track incoming", at: 38, duration: 4)
+    let primary = TrackLane(name: "Same-track fades", clips: [
+        clip("First", at: 3), clip("Pack", at: 6), fixedLeft, fixedRight, overlapLeft, overlapRight, clip("Tail", at: 29)
+    ])
+    let outgoingLane = TrackLane(name: "Cross-track A", clips: [clip("Lead A", at: 4), crossLeft])
+    let incomingLane = TrackLane(name: "Cross-track B", clips: [clip("Lead B", at: 5), crossRight])
+    let plainLane = TrackLane(name: "No fade", clips: [clip("Plain A", at: 6.25), clip("Plain B", at: 10)])
+    let url = directory.appendingPathComponent("automatic-crossfade.beatblocks")
+    let session = MusicSession(sources: [source], tracks: [primary, outgoingLane, incomingLane, plainLane])
+    try JSONEncoder().encode(session).write(to: url)
+    let model = SessionModel()
+    model.openSession(url)
+    try await settled(model)
+    model.resizeCrossfade(on: primary.id, incoming: fixedRight.id, seconds: 0.68, bend: 0.3)
+    model.selectClips([crossLeft.id, crossRight.id], primary: crossRight.id)
+    model.crossfadeSelection(seconds: 0.6)
+
+    func position(of clip: TimelineClip) -> Double? {
+        model.session.tracks.lazy.flatMap(\.clips).first { $0.id == clip.id }?.position
+    }
+    func positionAndFadeStatus() throws {
+        try require([fixedLeft, fixedRight, overlapLeft, overlapRight, crossLeft, crossRight].allSatisfy {
+            position(of: $0) == $0.position
+        }, "Auto continuation moved a same-track or cross-track crossfade participant")
+        let primaryWindows = model.crossfadeWindows(in: model.session.tracks[0])
+        let fixed = primaryWindows.first { $0.incomingClipID == fixedRight.id }
+        let actual = primaryWindows.first { $0.incomingClipID == overlapRight.id }
+        let linked = model.crossfadeWindows(in: model.session.tracks[2]).first { $0.incomingClipID == crossRight.id }
+        try require(fixed?.isFixed == true && abs((fixed?.start ?? 0) - 11.16) < 0.000_001
+                    && abs((fixed?.end ?? 0) - 11.84) < 0.000_001 && fixed?.bend == 0.3,
+                    "Free-to-automatic changed the authored 680 ms fade window or its bend")
+        try require(actual?.isFixed == false && actual?.start == 22.5 && actual?.end == 23,
+                    "Auto continuation changed the existing visible overlap")
+        try require(linked?.isFixed == true && abs((linked?.start ?? 0) - 38.2) < 0.000_001
+                    && abs((linked?.end ?? 0) - 38.8) < 0.000_001, "Cross-track crossfade shifted or changed shape")
+    }
+    model.editTrack(primary.id) { $0.automatic = true }
+    try positionAndFadeStatus()
+    let packed = model.session.tracks[0].clips
+    try require(packed.map(\.position) == [3, 4, 8, 11, 19, 22.5, 26.5]
+                && model.session.tracks[3].clips == plainLane.clips,
+                "Auto continuation lost the nonzero start, did not pack free clips, or moved another lane")
+    model.undo()
+    try require(!model.session.tracks[0].automatic && model.session.tracks[0].clips.map(\.position) == primary.clips.map(\.position),
+                "Undo did not restore free placement after enabling auto continuation")
+    model.redo()
+    model.editTrack(outgoingLane.id) { $0.automatic = true }
+    model.editTrack(incomingLane.id) { $0.automatic = true }
+    model.add(section.id, to: primary.id)
+    try positionAndFadeStatus()
+    try require(model.session.tracks[0].clips.last?.position == 27.5,
+                "Appending a section did not continue after the unconstrained clip")
+    model.editTrack(plainLane.id) { $0.automatic = true }
+    try require(model.session.tracks[3].clips.map(\.position) == [6.25, 7.25],
+                "A plain lane did not retain its original packing behavior")
+    print("Auto continuation: preserved 680 ms fixed, actual overlap and cross-track fades, packed free clips, and undo verified")
 }
 
 @MainActor
@@ -1549,6 +1824,301 @@ func checkStemSelections(in directory: URL) async throws {
                 "Restoring original stems did not return to the original mix state")
     try checkMixSelection(in: reopened, firstLevel: 0.3)
     print("Stems: legacy defaults, prepared asset restore, per-clip mix, explicit silence, undo/redo and saved mask verified")
+}
+
+@MainActor
+private func checkWholeSongStemEditing(in directory: URL) async throws {
+    let rate = 48_000.0
+    let full = RenderClip(start: 0, end: 1, fadeIn: 0, fadeOut: 0, crossfade: 0)
+    func audio(_ left: Float, _ right: Float) -> SongAudio {
+        SongAudio(sampleRate: rate, channels: [[Float](repeating: left, count: Int(rate)),
+                                             [Float](repeating: right, count: Int(rate))])
+    }
+    let original = directory.appendingPathComponent("whole-stem-original.wav")
+    try AudioIO.writeFloatingMix(audio(0.30, 0.40), to: original)
+    let originalBytes = try Data(contentsOf: original)
+    let stemLevels: [StemPart: (Float, Float)] = [.vocals: (0.06, 0), .melody: (0.04, 0),
+                                                 .bass: (0, 0.11), .drums: (0, 0.29)]
+    var paths: [String: String] = [:]
+    for (part, level) in stemLevels {
+        let url = directory.appendingPathComponent("whole-song-\(part.rawValue).wav")
+        try AudioIO.writeFloatingMix(audio(level.0, level.1), to: url)
+        paths[part.rawValue] = url.path
+    }
+    let source = SourceMedia(path: original.path, duration: 1, firstBeat: 0, stemPaths: paths, segments: [], waveform: [])
+    var unused = source
+    unused.id = UUID()
+    unused.wholeSongStemParts = [.melody]
+    let inherited = TimelineClip(source: source.id, title: "Inherits sound", start: 0, end: 1)
+    let override = TimelineClip(source: source.id, title: "Clip-specific sound", start: 0, end: 1,
+                                position: 1, stemSelection: [StemPart.bass.rawValue])
+    let document = directory.appendingPathComponent("whole-song-stem.beatblocks")
+    let project = MusicSession(sources: [source, unused], tracks: [TrackLane(name: "Stem", clips: [inherited, override])])
+    try JSONEncoder().encode(project).write(to: document)
+
+    let model = SessionModel()
+    defer { model.stop() }
+    model.openSession(document)
+    try await settled(model)
+    try require(model.selectedSource?.wholeSongStemParts == nil, "Legacy source did not use its original audio")
+    model.setSourceStemParts([.vocals, .melody, .bass], for: source.id)
+    try await settled(model)
+    let mask: Set<StemPart> = [.vocals, .melody, .bass]
+    try require(model.selectedSource?.wholeSongStemParts == mask && model.historyLabels.count == 1
+                && model.session.tracks[0].clips == [inherited, override],
+                "Whole-song Stem application did not commit in one edit or changed per-clip geometry/overrides")
+
+    func export(_ label: String, model: SessionModel) async throws -> SongAudio {
+        let options = SessionExportOptions(filename: label, directory: directory.path, format: .wav)
+        try require(model.performExport(options), "Whole-song Stem export did not start")
+        try await settled(model)
+        guard let url = options.outputURL else { throw CheckFailure(message: "Expected Stem WAV output") }
+        return try checkWAV(url, duration: 2)
+    }
+
+    let dry = try await export("whole-stem-dry", model: model)
+    let first = Int(rate * 0.4)
+    let second = Int(rate * 1.4)
+    try require(abs(dry.channels[0][first] - 0.1) < 0.0001 && abs(dry.channels[1][first] - 0.11) < 0.0001
+                && dry.channels[0][second] == 0 && abs(dry.channels[1][second] - 0.11) < 0.0001,
+                "WAV export lost inherited parts or replaced an explicit clip override")
+
+    model.setSourceStemParts([], for: source.id)
+    let silent = try await export("whole-stem-muted", model: model)
+    try require(model.selectedSource?.wholeSongStemParts == [] && silent.channels[0][first] == 0
+                && silent.channels[1][first] == 0 && abs(silent.channels[1][second] - 0.11) < 0.0001,
+                "An empty source choice did not keep its duration or wrongly muted the clip override")
+    model.undo()
+    try require(model.selectedSource?.wholeSongStemParts == mask, "Undo did not restore the previous source mask")
+    model.redo()
+    try require(model.selectedSource?.wholeSongStemParts == [], "Redo did not restore the explicit silent source")
+    model.undo()
+
+    let routed = ClipContinuousSettings(preset: .overdrive, enabled: true, strength: 1, wet: 1, route: [.vocals, .melody])
+    model.setClipContinuousFX(routed, on: inherited.id)
+    try await settled(model)
+    let inputs = try model.mixInputs()
+    try require(inputs.filter { $0.continuousEffect != nil }.map { 1 + $0.additionalAudio.count } == [2],
+                "Continuous effects did not combine both selected stems in one wet input")
+    let expectedURL = directory.appendingPathComponent("whole-stem-route-reference.wav")
+    let expectedEffect = ClipContinuousEffect(settings: routed, beatLength: 0.5)
+    _ = try AudioIO.mix([MixClip(audio: audio(0.1, 0), clip: full, position: 0, gain: 1, continuousEffect: expectedEffect),
+                         MixClip(audio: audio(0, 0.11), clip: full, position: 0, gain: 1)], to: expectedURL)
+    let expected = try AudioIO.load(expectedURL)
+    let wet = try await export("whole-stem-wet", model: model)
+    try require(abs(wet.channels[0][first] - expected.channels[0][first]) < 0.0001
+                && wet.channels[1][first] == dry.channels[1][first],
+                "The continuous effect changed non-routed audio or failed to process grouped selected stems")
+
+    var analysisSettings = SourceAuditionSettings(continuousFX: routed)
+    analysisSettings.mastering.tone = MasteringTone(enabled: true, lowDB: 3)
+    analysisSettings.mastering.limiterEnabled = true
+    analysisSettings.mastering.ceilingDB = -24
+    let projectMastering = model.session.mastering
+    let editRevision = model.documentRevision
+    model.analyzeSourceMastering(source.id, at: 0, settings: analysisSettings)
+    try await settled(model)
+    guard let suggestion = model.sourceMasteringSuggestion else {
+        throw CheckFailure(message: "The selected song did not produce a mastering suggestion")
+    }
+    let preMasterPeak = expected.channels.compactMap { channel in channel.lazy.map(abs).max() }.max() ?? 0
+    try require(abs(suggestion.peakDB - 20 * log10(Double(preMasterPeak))) < 0.05
+                && suggestion.settings.tone == analysisSettings.mastering.tone
+                && model.masteringSuggestion == nil && model.session.mastering == projectMastering
+                && model.documentRevision == editRevision,
+                "Song analysis did not measure its Stem/FX signal before mastering, or it changed the project")
+    try require(model.takeSourceMasteringSuggestion(for: unused.id) == nil
+                && model.takeSourceMasteringSuggestion(for: source.id) == suggestion.settings
+                && model.sourceMasteringSuggestion == nil, "Song analysis suggestion escaped its selected-song scope")
+    model.analyzeSourceMastering(source.id, at: 0, settings: analysisSettings)
+    model.sourceID = unused.id
+    try await Task.sleep(for: .milliseconds(25))
+    try require(model.busy == nil && model.sourceMasteringSuggestion == nil && model.masteringSuggestion == nil,
+                "A cancelled song analysis published after its source changed")
+    model.sourceID = source.id
+
+    model.playOriginalSource(source.id, at: 0.2)
+    try await settled(model, allowingError: true)
+    if model.playing {
+        model.togglePlayback()
+        model.seekSourcePreview(0.8)
+        let position = model.sourcePreviewElapsed ?? -1
+        try require(model.sourceStemPreview == nil && abs(position - 0.8) < 0.01,
+                    "Original-mode whole-song Stem did not seek to its full source time (actual \(position))")
+        model.stop()
+        var audition = SourceAuditionSettings(continuousFX: routed)
+        audition.mastering.dynamicsEnabled = true
+        audition.mastering.ratio = 1
+        audition.mastering.makeupDB = -6
+        model.playAdjustedSource(source.id, at: 0.2, settings: audition, captureMasteringMonitor: true)
+        try await settled(model)
+        guard let frame = model.sourceMasteringMonitor?.frame(at: 0.5) else {
+            throw CheckFailure(message: "Whole-song Stem not available in single-song mastering")
+        }
+        let expectedLeftDB = 20 * log10(Double(expected.channels[0][first]))
+        let expectedRightDB = 20 * log10(0.11)
+        try require(abs(frame.input.peakDB[0] - expectedLeftDB) < 0.05
+                    && abs(frame.input.peakDB[1] - expectedRightDB) < 0.05
+                    && abs(frame.output.peakDB[1] - (expectedRightDB - 6)) < 0.05,
+                    "Single-song mastering did not receive the same grouped wet and dry stem audio")
+        model.stop()
+    } else {
+        try require(model.error == "無法開始播放，請確認 Mac 的音訊輸出。",
+                    "Original-mode whole-song Stem audition had an unexpected render error")
+        model.error = nil
+        print("Whole-song Stem: native audio output unavailable, live master monitor unverified")
+    }
+
+    model.save()
+    let reopened = SessionModel()
+    defer { reopened.stop() }
+    reopened.openSession(document)
+    try await settled(reopened)
+    try require(reopened.selectedSource?.wholeSongStemParts == mask
+                && reopened.media(unused.id)?.wholeSongStemParts == [.melody],
+                "Source masks did not round-trip in the project")
+    let replay = try await export("whole-stem-reopened", model: reopened)
+    let unchangedOriginal = try Data(contentsOf: original)
+    try require(replay.channels == wet.channels && unchangedOriginal == originalBytes,
+                "Reopen lost route audio or the original audio file was modified")
+    reopened.restoreOriginalStems(on: inherited.id)
+    try await settled(reopened)
+    let clipRestored = try await export("whole-stem-clip-original", model: reopened)
+    try require(clipRestored.channels[1][first] > 0.39 && reopened.selectedSource?.wholeSongStemParts == mask,
+                "Restoring clip audio did not override the source edit or modified the source choice")
+    reopened.restoreSourceStems(for: source.id)
+    try require(reopened.selectedSource?.wholeSongStemParts == nil && reopened.activeStems(for: override) == [.bass],
+                "Restoring source audio lost a clip's own override")
+    print("Whole-song Stem: source editing, stacked FX routing, mastering, export, undo, mute, reopen and original preservation verified")
+}
+
+@MainActor
+private func checkSourceStemAudition(in directory: URL) async throws {
+    let sampleRate = 48_000.0
+    let sourceDuration = 3.5
+    let range = 0.75...2.75
+    let frameCount = Int(sourceDuration * sampleRate)
+    let frequencies: [StemPart: Double] = [.vocals: 220, .melody: 330, .bass: 88, .drums: 1_600]
+    let full = RenderClip(start: 0, end: sourceDuration, fadeIn: 0, fadeOut: 0, crossfade: 0)
+    var paths: [String: String] = [:]
+    var original = [Float](repeating: 0, count: frameCount)
+    for part in StemPart.allCases {
+        let tone = (0..<frameCount).map { index -> Float in
+            let time = Double(index) / sampleRate
+            guard range.contains(time) else { return 0 }
+            return Float(0.125 * sin(2 * .pi * (frequencies[part] ?? 0) * time))
+        }
+        for index in original.indices { original[index] += tone[index] }
+        let path = directory.appendingPathComponent("source-audition-\(part.rawValue).wav")
+        _ = try AudioIO.render(SongAudio(sampleRate: sampleRate, channels: [tone, tone]), clips: [full], to: path)
+        paths[part.rawValue] = path.path
+    }
+    let originalPath = directory.appendingPathComponent("source-audition-mix.wav")
+    _ = try AudioIO.render(SongAudio(sampleRate: sampleRate, channels: [original, original]),
+                           clips: [full], to: originalPath)
+    var source = SourceMedia(path: originalPath.path, duration: sourceDuration, bpm: 120, firstBeat: 0,
+                             beatGridCalibrated: true, segments: [], waveform: [])
+    source.stemPaths = paths
+    let clip = TimelineClip(source: source.id, title: "Unaffected timeline clip", start: 0, end: sourceDuration)
+    let track = TrackLane(name: "Source-only audition", clips: [clip])
+    let sessionURL = directory.appendingPathComponent("source-audition.beatblocks")
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    try encoder.encode(MusicSession(sources: [source], tracks: [track])).write(to: sessionURL)
+
+    let model = SessionModel()
+    defer { model.stop() }
+    model.openSession(sessionURL)
+    try await settled(model)
+    model.select(clip.id, track: track.id)
+    let projectBefore = try encoder.encode(model.session)
+    let historyBefore = model.historyLabels
+
+    func scratchWAVs() throws -> Set<URL> {
+        let temporary = FileManager.default.temporaryDirectory
+        let contents = try FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)
+        return Set(contents.filter { $0.lastPathComponent.hasPrefix("beatblocks-") && $0.pathExtension == "wav" })
+    }
+
+    func loadNewAudition(since before: Set<URL>, duration: Double) throws -> SongAudio {
+        let fresh = try scratchWAVs().subtracting(before)
+        guard fresh.count == 1, let path = fresh.first else {
+            throw CheckFailure(message: "The source audition did not create exactly one completed scratch WAV")
+        }
+        return try checkWAV(path, duration: duration)
+    }
+
+    func earlyPeak(_ audio: SongAudio) -> Float {
+        let frames = Int(0.08 * audio.sampleRate)..<Int(0.22 * audio.sampleRate)
+        return audio.channels[0][frames].map(abs).max() ?? 0
+    }
+
+    var settings = SourceAuditionSettings()
+    settings.rate = 1.25
+    settings.preservePitch = false
+    let outputDuration = (range.upperBound - range.lowerBound) / settings.rate
+    let beforeDry = try scratchWAVs()
+    model.toggleSourceStemPreview(.drums, sourceID: source.id, range: range, settings: settings)
+    try await settled(model, allowingError: true)
+    guard model.playing else {
+        try require(model.error == "無法開始播放，請確認 Mac 的音訊輸出。",
+                    "Source stem audition failed to load or render the stored stem: \(model.error ?? "no error")")
+        print("Source stem audition: audio output unavailable, live playback unverified")
+        return
+    }
+    let dry = try loadNewAudition(since: beforeDry, duration: outputDuration)
+    try require(dry.channels.count == 2 && abs(toneFrequency(dry) - 2_000) < 10 && earlyPeak(dry) > 0.10,
+                "Source audition did not crop the chosen bounds and play just the rate-adjusted drums")
+    try require(model.sourceStemPreview?.sourceID == source.id && model.sourceStemPreview?.part == .drums
+                    && model.sourceStemPreview?.range == range,
+                "The active source preview did not retain its source, stem and selected range")
+    let start = model.sourcePreviewElapsed ?? -1
+    try require(range.contains(start) && start < range.lowerBound + 0.4,
+                "The preview clock did not start in original source coordinates")
+    let advanceDeadline = ContinuousClock.now + .seconds(1)
+    while (model.sourcePreviewElapsed ?? -1) < start + 0.04, ContinuousClock.now < advanceDeadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try require((model.sourcePreviewElapsed ?? -1) >= start + 0.04,
+                "The selected stem preview clock did not advance")
+    model.togglePlayback()
+    let paused = model.sourcePreviewElapsed ?? -1
+    try await Task.sleep(for: .milliseconds(60))
+    try require(!model.playing && range.contains(paused)
+                    && abs((model.sourcePreviewElapsed ?? -1) - paused) < 0.01,
+                "Pausing the selected stem did not retain its source-time position")
+    model.togglePlayback()
+    let resumed = model.sourcePreviewElapsed ?? -1
+    try require(model.playing && range.contains(resumed) && abs(resumed - paused) < 0.12,
+                "Resuming the selected stem restarted outside its paused range")
+    model.seekSourcePreview(1.80)
+    try require(abs((model.sourcePreviewElapsed ?? -1) - 1.80) < 0.12,
+                "Seeking the rate-adjusted stem did not use original source seconds")
+    model.seekSourcePreview(range.lowerBound - 0.20)
+    let clamped = model.sourcePreviewElapsed ?? -1
+    try require(range.contains(clamped) && clamped < range.lowerBound + 0.12,
+                "A seek before the selection did not clamp to its first source frame")
+    model.seekSourcePreview(range.upperBound - 0.10)
+    let finishDeadline = ContinuousClock.now + .seconds(2)
+    while model.playing, ContinuousClock.now < finishDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+        model.tick()
+    }
+    try require(!model.playing && !model.previewingSource,
+                "The selected stem preview did not stop at the range boundary")
+
+    settings.continuousFX = ClipContinuousSettings(preset: .lowPass, enabled: true, strength: 1, wet: 1)
+    let beforeWet = try scratchWAVs()
+    model.toggleSourceStemPreview(.drums, sourceID: source.id, range: range, settings: settings)
+    try await settled(model)
+    let wet = try loadNewAudition(since: beforeWet, duration: outputDuration)
+    try require(earlyPeak(wet) < 0.35 * earlyPeak(dry) && abs(toneFrequency(wet) - 2_000) < 10,
+                "Source-only continuous low-pass did not process the selected stem")
+    let projectAfter = try encoder.encode(model.session)
+    try require(projectAfter == projectBefore && model.selectedClip?.id == clip.id
+                    && model.historyLabels == historyBefore && !model.dirty,
+                "Source stem audition or continuous FX changed the saved multitrack project")
+    print("Source stem audition: cropped stem DSP, source-time clock, pause, resume, range end and project isolation verified")
 }
 
 @MainActor
@@ -2303,6 +2873,348 @@ func checkMainOutEffect(_ audio: SongAudio, in directory: URL) async throws {
     print("Main Out AU: built-in Apple EQ, persisted −6 dB over both tracks, bypass, exact WAV format and failure safety verified")
 }
 
+@MainActor
+func checkMasteringSession(in directory: URL) async throws {
+    let sampleRate = 48_000.0
+    let frameCount = Int(sampleRate / 2)
+    let audio = SongAudio(sampleRate: sampleRate, channels: [
+        [Float](repeating: 0.9, count: frameCount), [Float](repeating: 0.3, count: frameCount)
+    ])
+    let sourceURL = directory.appendingPathComponent("mastering-source.wav")
+    try AudioIO.writeFloatingMix(audio, to: sourceURL)
+    let source = SourceMedia(path: sourceURL.path, duration: audio.duration, bpm: nil, firstBeat: 0, segments: [], waveform: [])
+    let lanes = (0..<2).map { index in
+        TrackLane(name: "Mastering input \(index)", clips: [
+            TimelineClip(source: source.id, title: "Dry", start: 0, end: source.duration)
+        ])
+    }
+    let document = directory.appendingPathComponent("mastering.beatblocks")
+    try JSONEncoder().encode(MusicSession(sources: [source], tracks: lanes)).write(to: document)
+    let model = SessionModel()
+    model.openSession(document)
+    try await settled(model)
+    try require(model.session.mastering == nil, "Legacy sessions must open without mastering enabled")
+
+    var trim = MasteringSettings()
+    trim.dynamicsEnabled = true
+    trim.ratio = 1
+    trim.makeupDB = -12
+    model.setMastering(trim)
+    model.undo()
+    try require(model.session.mastering == nil, "Undo did not remove newly enabled mastering")
+    model.redo()
+    try require(model.session.mastering == trim, "Redo did not restore mastering values")
+    model.save()
+
+    func export(_ name: String, bits: ExportBitDepth = .float32) async throws -> SongAudio {
+        let options = SessionExportOptions(filename: name, directory: directory.path, format: .wav, bitDepth: bits)
+        try require(model.performExport(options), "Could not start the mastering export")
+        try await settled(model)
+        return try checkWAV(directory.appendingPathComponent(name + ".wav"), duration: audio.duration)
+    }
+
+    model.setMasteringAuditionBypassed(true)
+    try require(model.masteringAuditionBypassed && !model.dirty,
+                "Preview A/B changed the saved project")
+    let trimmed = try await export("mastering-headroom")
+    let gain = pow(10.0, -12 / 20.0)
+    try require(abs(Double(trimmed.channels[0][1000]) - 1.8 * gain) < 0.001 &&
+                abs(Double(trimmed.channels[1][1000]) - 0.6 * gain) < 0.001,
+                "Mastering input was clipped before processing, or audition bypass leaked into export")
+
+    guard var effect = MasterAudioUnit.availableEffects().first(where: {
+        $0.manufacturer == kAudioUnitManufacturer_Apple && $0.subtype == kAudioUnitSubType_NBandEQ
+    }) else { throw CheckFailure(message: "Could not find Apple EQ for the mastering order check") }
+    effect.parameterValues[AUParameterAddress(kAUNBandEQParam_GlobalGain)] = -6
+    model.setMasterEffect(effect)
+    var master = MasteringSettings()
+    master.imagerEnabled = true
+    master.stereoWidth = 0
+    master.limiterEnabled = true
+    master.ceilingDB = -6
+    model.setMastering(master)
+    let limited = try await export("mastering-after-au", bits: .pcm24)
+    let ceiling = pow(10.0, -6 / 20.0)
+    try require(limited.channels.count == 2 && limited.channels.allSatisfy {
+        abs(Double($0[1000]) - ceiling) < 0.002
+    }, "Main Out AU did not run before the stereo imager and limiter")
+    model.save()
+    let reopened = SessionModel()
+    reopened.openSession(document)
+    try await settled(reopened)
+    try require(reopened.session.mastering == master && reopened.session.masterEffect == effect &&
+                !reopened.masteringAuditionBypassed, "Project reload lost mastering, its AU, or the preview-only A/B default")
+
+    let historyCount = model.historyLabels.count
+    model.analyzeMastering()
+    try await settled(model)
+    let analyzedPeakDB = 20 * log10(1.8) - 6
+    try require(abs((model.masteringSuggestion?.peakDB ?? -90) - analyzedPeakDB) < 0.03
+                && model.session.mastering == master && model.historyLabels.count == historyCount && !model.dirty,
+                "Analysis must measure the sum after the AU and before mastering, without editing the session")
+    model.discardMasteringSuggestion()
+    try require(model.masteringSuggestion == nil && model.historyLabels.count == historyCount,
+                "Discarding a mastering suggestion changed the project")
+    model.analyzeMastering()
+    try await settled(model)
+    let suggested = model.masteringSuggestion?.settings
+    model.applyMasteringSuggestion()
+    try require(suggested != nil && model.session.mastering == suggested && model.masteringSuggestion == nil
+                && model.historyLabels.count == historyCount + 1, "Applying a suggestion should be one undoable edit")
+    model.undo()
+    try require(model.session.mastering == master, "Undo did not restore the settings before automatic mastering")
+    model.setClipMuted(true, on: Set(lanes.flatMap(\.clips).map(\.id)))
+    model.analyzeMastering()
+    try await settled(model)
+    try require(model.masteringSuggestion == nil, "Analyzing a silent Main Out should not create a suggestion")
+    print("Mastering: legacy project, undo and redo, A/B isolation, float headroom, AU order, and saved export verified")
+    print("Mastering analysis: after-AU signal, preview/apply/discard, undo, and silence verified")
+}
+
+@MainActor
+func checkMainOutVolume(in directory: URL) async throws {
+    let sampleRate = 48_000.0
+    let tone = (0..<24_000).map { Float(sin(Double($0) * 2 * Double.pi / 96)) }
+    let audio = SongAudio(sampleRate: sampleRate, channels: [tone.map { $0 * 0.55 }, tone.map { $0 * 0.2 }])
+    let sourceURL = directory.appendingPathComponent("main-volume-source.wav")
+    try AudioIO.writeFloatingMix(audio, to: sourceURL)
+    let source = SourceMedia(path: sourceURL.path, duration: audio.duration, bpm: nil, firstBeat: 0, segments: [], waveform: [])
+    let tracks = (0..<2).map { index in
+        TrackLane(name: "Main Out \(index)", clips: [
+            TimelineClip(source: source.id, title: "Fader test", start: 0, end: source.duration)
+        ])
+    }
+    let document = directory.appendingPathComponent("main-volume.beatblocks")
+    try JSONEncoder().encode(MusicSession(sources: [source], tracks: tracks)).write(to: document)
+    let model = SessionModel()
+    defer { model.stop() }
+    model.openSession(document)
+    try await settled(model)
+    try require(model.session.masterVolume == 1, "An older Session must open with Main Out at unity")
+
+    func export(_ name: String, allowSilence: Bool = false) async throws -> SongAudio {
+        let options = SessionExportOptions(filename: name, directory: directory.path, format: .wav, bitDepth: .float32)
+        try require(model.performExport(options), "Could not start Main Out fader export")
+        try await settled(model)
+        return try checkWAV(directory.appendingPathComponent(name + ".wav"), duration: audio.duration,
+                            allowSilence: allowSilence)
+    }
+
+    model.setMasterVolume(0.5)
+    model.undo()
+    try require(model.session.masterVolume == 1, "Undo did not restore Main Out volume")
+    model.redo()
+    try require(model.session.masterVolume == 0.5, "Redo did not restore Main Out volume")
+    model.setMasterVolume(.nan)
+    try require(model.session.masterVolume == 0.5, "Main Out accepted an invalid fader value")
+    let half = try await export("main-volume-half")
+    try require(abs(half.channels[0][120] - 0.55) < 0.001 && abs(half.channels[1][120] - 0.2) < 0.001,
+                "50% Main Out did not uniformly attenuate the full stereo mix while preserving headroom")
+
+    model.analyzeMastering()
+    try await settled(model)
+    let halfDB = 20 * log10(0.55)
+    try require(abs((model.masteringSuggestion?.peakDB ?? -90) - halfDB) < 0.02,
+                "Analysis did not measure the adjusted Main Out before mastering")
+
+    model.play()
+    try await settled(model, allowingError: true)
+    if model.timelinePlaying {
+        try await Task.sleep(for: .milliseconds(60))
+        model.tick()
+        try require(abs(Double(model.playbackMeters.output[0]) - halfDB) < 0.5,
+                    "Playback meter did not see the same Main Out fader gain as export")
+    } else {
+        try require(model.error != nil, "Could not audition the Main Out fader test")
+        model.error = nil
+    }
+    model.stop()
+
+    model.setMasterVolume(2)
+    try require(model.session.masterVolume == 1.5, "Main Out did not clamp to 150%")
+    var limiter = MasteringSettings()
+    limiter.limiterEnabled = true
+    limiter.ceilingDB = -6
+    model.setMastering(limiter)
+    let limited = try await export("main-volume-limited")
+    let ceiling = pow(10.0, -6 / 20.0)
+    try require(abs(Double(limited.channels[0][120]) - ceiling) < 0.001
+                && limited.channels.allSatisfy { channel in channel.allSatisfy { abs(Double($0)) <= ceiling + 0.001 } },
+                "150% Main Out bypassed the configured mastering limiter")
+
+    model.playOriginalSource(source.id, at: 0)
+    let audibilityCheck = model.playing
+    model.setMasterVolume(0)
+    if audibilityCheck {
+        try await Task.sleep(for: .milliseconds(60))
+        model.tick()
+        try require(model.playing && model.previewingSource
+                    && abs(Double(model.playbackMeters.output[0]) - halfDB) < 0.5,
+                    "Changing Main Out affected single-song preview")
+    } else {
+        try require(model.error != nil, "Could not start the source audition for the Main Out test")
+        model.error = nil
+    }
+    model.stop()
+    let muted = try await export("main-volume-muted", allowSilence: true)
+    try require(muted.channels.allSatisfy { $0.allSatisfy { $0 == 0 } }, "0% Main Out did not mute both channels")
+    model.save()
+    let reopened = try JSONDecoder().decode(MusicSession.self, from: Data(contentsOf: document))
+    try require(reopened.masterVolume == 0 && reopened.mastering == limiter,
+                "Saved Session lost the Main Out volume or mastering settings")
+    let backups = directory.appendingPathComponent("main-volume-backups", isDirectory: true)
+    try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+    let backup = try SessionPackage.autoBackup(model.session, document: document, recoveryID: UUID(),
+                                                customDirectory: backups)
+    let recovered = try SessionPackage.read(at: backup)
+    try require(recovered.masterVolume == 0, "Automatic backup lost Main Out volume")
+    print("Main Out volume: legacy unity, 0/50/150%, undo/redo, meter/export parity, independent audition and limiter verified")
+}
+
+func checkMasteringMonitorDisplay() throws {
+    let sampleRate = 48_000.0
+    let left = (0..<12_000).map { index -> Float in
+        guard index < 6_000 else { return 0 }
+        let amplitude = index < 3_000 ? 0.25 : 0.75
+        return Float(amplitude * sin(Double(index) * 2 * .pi / 96))
+    }
+    let right = left.enumerated().map { index, sample in index < 3_000 ? sample : -sample }
+    let input = SongAudio(sampleRate: sampleRate, channels: [left, left])
+    let output = SongAudio(sampleRate: sampleRate, channels: [left, right])
+    let monitor = MasteringAnalyzer.monitor(input: input, output: output)
+    let firstCenter = 0.03125
+    let secondCenter = 0.09375
+    let boundary = 0.0625
+    let quarter = 0.046875
+    guard let first = monitor.frame(at: firstCenter), let second = monitor.frame(at: secondCenter),
+          let middle = monitor.displayFrame(at: boundary), let partial = monitor.displayFrame(at: quarter),
+          let blend = monitor.stereoCloudBlend(at: quarter),
+          let early = monitor.displayFrame(at: -Double.greatestFiniteMagnitude),
+          let late = monitor.displayFrame(at: Double.greatestFiniteMagnitude) else {
+        throw CheckFailure(message: "Mastering display did not return frames at valid audio times")
+    }
+
+    func matchesBlend<Value: BinaryFloatingPoint>(_ values: [Value], _ before: [Value], _ after: [Value],
+                                                  fraction: Value) -> Bool {
+        values.count == before.count && values.count == after.count
+            && values.indices.allSatisfy {
+                let expected = before[$0] + fraction * (after[$0] - before[$0])
+                return abs(values[$0] - expected) < Value(0.0001)
+            }
+    }
+
+    try require(first.input.peakDB != second.input.peakDB && first.inputSpectrum != second.inputSpectrum
+                && matchesBlend(partial.inputSpectrum, first.inputSpectrum, second.inputSpectrum, fraction: 0.25)
+                && matchesBlend(middle.outputSpectrum, first.outputSpectrum, second.outputSpectrum, fraction: 0.5)
+                && matchesBlend(middle.input.peakDB, first.input.peakDB, second.input.peakDB, fraction: 0.5)
+                && matchesBlend(middle.output.rmsDB, first.output.rmsDB, second.output.rmsDB, fraction: 0.5),
+                "Mastering display jump or misplaced interpolation between measurement centers")
+    try require(abs((partial.correlation ?? 9) - 0.5) < 0.0001
+                && abs(middle.correlation ?? 9) < 0.0001 && late.correlation == nil
+                && monitor.displayFrame(at: 0.125)?.correlation == nil,
+                "Mastering phase failed to interpolate between measurements or showed phase for silence")
+    try require(blend.fraction == 0.25 && blend.earlier.map(\.mid) == first.stereoPoints.map(\.mid)
+                && blend.later.map(\.side) == second.stereoPoints.map(\.side)
+                && partial.stereoPoints.map(\.mid) == first.stereoPoints.map(\.mid)
+                && middle.stereoPoints.map(\.side) == second.stereoPoints.map(\.side),
+                "Mastering stereo cloud contained invented points or wrong snapshots")
+    try require(monitor.frame(at: boundary)?.input.peakDB == second.input.peakDB
+                && monitor.displayFrame(at: secondCenter)?.input.peakDB == second.input.peakDB
+                && early.inputSpectrum == first.inputSpectrum && late.output.peakDB == [-90, -90]
+                && monitor.displayFrame(at: .nan) == nil && monitor.stereoCloudBlend(at: .infinity) == nil,
+                "Mastering display failed to clamp times or changed the measured frame lookup")
+
+    let empty = SongAudio(sampleRate: sampleRate, channels: [])
+    let short = SongAudio(sampleRate: sampleRate, channels: [[0.25]])
+    let single = MasteringAnalyzer.monitor(input: short, output: short)
+    try require(MasteringAnalyzer.monitor(input: empty, output: empty).displayFrame(at: 0) == nil
+                && single.displayFrame(at: 0)?.input.peakDB == single.displayFrame(at: 1)?.input.peakDB
+                && single.stereoCloudBlend(at: 1)?.fraction == 0,
+                "Mastering display could not handle zero or one measured frame")
+    print("Mastering display: continuous spectra, levels and phase; real stereo clouds and bounded audio time verified")
+}
+
+@MainActor
+func checkSingleSongMasteringMonitor(in directory: URL) async throws {
+    let sampleRate = 48_000.0
+    let tone = (0..<96_000).map { Float(sin(Double($0) * 2 * Double.pi / 96)) }
+    let audio = SongAudio(sampleRate: sampleRate, channels: [tone.map { $0 * 0.5 }, tone.map { $0 * 0.3 }])
+    let sourceURL = directory.appendingPathComponent("source-monitor.wav")
+    try AudioIO.writeFloatingMix(audio, to: sourceURL)
+    let source = SourceMedia(path: sourceURL.path, duration: audio.duration, bpm: nil, firstBeat: 0, segments: [], waveform: [])
+    let other = SourceMedia(path: sourceURL.path, duration: audio.duration, bpm: nil, firstBeat: 0, segments: [], waveform: [])
+    let document = directory.appendingPathComponent("source-monitor.beatblocks")
+    let lane = TrackLane(name: "Scope check", clips: [TimelineClip(source: source.id, title: "First", start: 0, end: audio.duration)])
+    let project = MusicSession(sources: [source, other], tracks: [lane], masterVolume: 0)
+    try JSONEncoder().encode(project).write(to: document)
+    let model = SessionModel()
+    defer { model.stop() }
+    model.openSession(document)
+    try await settled(model)
+
+    func frame() async throws -> MasteringMonitorFrame {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.sourceMasteringMonitor == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let monitor = model.sourceMasteringMonitor,
+              let position = model.sourceMasteringMonitorPosition,
+              let value = monitor.frame(at: position) else {
+            throw CheckFailure(message: "Single-song mastering preview did not publish a frame")
+        }
+        return value
+    }
+
+    model.playAdjustedSource(source.id, at: 0, settings: SourceAuditionSettings(), captureMasteringMonitor: true)
+    guard model.playing else {
+        try require(model.error != nil, "Dry single-song preview neither played nor reported an output error")
+        print("Single-song mastering monitor: audio output unavailable, live scope unverified")
+        return
+    }
+    try require(model.busy == nil, "Dry single-song monitoring blocked immediate preview")
+    let dry = try await frame()
+    try require(dry.input.peakDB == dry.output.peakDB && (dry.input.peakDB.first ?? -90) > -7,
+                "Dry single-song monitor failed to show its own signal before and after")
+
+    var settings = SourceAuditionSettings(rate: 1.5, preservePitch: false)
+    settings.mastering.dynamicsEnabled = true
+    settings.mastering.ratio = 1
+    settings.mastering.makeupDB = -12
+    model.playAdjustedSource(source.id, at: 0, settings: settings, captureMasteringMonitor: true)
+    try await settled(model)
+    try require(model.playing, "Processed single-song mastering audio did not start")
+    let wet = try await frame()
+    let reduction = (wet.input.peakDB.first ?? -90) - (wet.output.peakDB.first ?? -90)
+    try require(abs(reduction - 12) < 0.05 && model.masteringMonitor == nil && !model.dirty,
+                "Single-song processing did not show its gain, or it changed Main Out or the project")
+    model.togglePlayback()
+    model.seekSourcePreview(1.2)
+    try require(!model.playing && abs((model.sourceMasteringMonitorPosition ?? -1) - 0.8) < 0.01
+                && abs((model.sourcePreviewElapsed ?? -1) - 1.2) < 0.01,
+                "Paused monitor did not use rendered time at the adjusted playback rate")
+    model.stop()
+    try require(model.sourceMasteringMonitor == nil && model.sourceMasteringMonitorPosition == nil,
+                "Stopping the single-song preview left stale mastering monitor data")
+    model.playAdjustedSource(source.id, at: 0, settings: settings, captureMasteringMonitor: true)
+    try require(model.busy == nil && model.sourceMasteringMonitor != nil,
+                "Replaying the processed source failed to reuse its matching monitor")
+    model.sourceID = other.id
+    try require(model.sourceMasteringMonitor == nil, "Selecting a different song kept the old source monitor")
+
+    model.playAdjustedSource(other.id, at: 0, settings: SourceAuditionSettings(), captureMasteringMonitor: true)
+    model.toggleSeratoPreview(sourceURL)
+    try await Task.sleep(for: .milliseconds(35))
+    try require(model.seratoPreviewURL == sourceURL && model.sourceMasteringMonitor == nil,
+                "A late single-song monitor was reused by Serato preview")
+    model.stop()
+    model.setMasteringMonitoring(true)
+    model.play()
+    try await settled(model)
+    try require(model.masteringMonitor != nil && model.sourceMasteringMonitor == nil,
+                "Single-song and Main Out monitors were not isolated")
+    print("Single-song mastering monitor: dry and processed signal, rendered-time seek, cache, and scope isolation verified")
+}
+
 @main
 struct EngineSmoke {
     @MainActor
@@ -2338,15 +3250,19 @@ struct EngineSmoke {
         try checkPlaybackRate(in: directory)
         print("Checking fixed crossfade rendering")
         try checkAnchoredFadeAudio(in: directory)
+        try await checkFadeCurveEditing(in: directory)
         print("Checking Echo Out and Reverb Out WAVs")
         try checkClipOutAudio(in: directory)
         try checkClipGainEnvelope(in: directory)
         try checkClipPanEnvelope(in: directory)
+        try await checkTimelineMusicalGrid(in: directory)
+        try await checkPlaybackClock(in: directory)
         try checkClipOutBeatDivisions(in: directory)
         try checkVinylBrake(in: directory)
         try await checkMagnetPreview(in: directory)
         print("Checking touching crossfade with source handles")
         try await checkTouchingCrossfade(in: directory)
+        try await checkAutomaticCrossfadeAnchors(in: directory)
         print("Checking session model")
         try await checkSessionModel(audio, in: directory)
         print("Checking multi-song import")
@@ -2357,10 +3273,20 @@ struct EngineSmoke {
         try await checkSongDrop(audio, in: directory)
         print("Checking per-clip stem selection")
         try await checkStemSelections(in: directory)
+        try await checkWholeSongStemEditing(in: directory)
+        try await checkSourceStemAudition(in: directory)
         print("Checking per-clip effect stem routing")
         try await checkClipOutEffectRouting(in: directory)
         print("Checking Main Out Audio Unit")
         try await checkMainOutEffect(audio, in: directory)
+        try await checkMasteringSession(in: directory)
+        try await checkMainOutVolume(in: directory)
+        try checkMasteringMonitorDisplay()
+        try await checkSingleSongMasteringMonitor(in: directory)
+        print("Checking arrangement")
+        try await checkArrangement(in: directory)
+        print("Checking read-only Serato library")
+        try await checkSeratoArrangementImport(in: directory)
         if let location = CommandLine.arguments.dropFirst().first {
             print("Checking full song load and export")
             try checkRealSong(location, in: directory)

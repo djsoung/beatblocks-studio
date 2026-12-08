@@ -1,17 +1,16 @@
-BeatBlocks Studio 0.10.1 安裝說明
+BeatBlocks Studio PRO 0.10.6 安裝說明
 
 適用於 Apple 晶片 Mac，macOS 14 或更新版本。
 
-1. 從 GitHub 發行頁下載 BeatBlocks-Studio-v0.10.1-macOS.dmg。
-   https://github.com/djsoung/beatblocks-studio/releases
-2. 打開 DMG，把「BeatBlocks Studio.app」拖到「Applications（應用程式）」。
-3. 開啟 BeatBlocks Studio，把音檔拖進多軌時間軸。
+1. 打開 BeatBlocks Studio PRO 的 DMG。
+2. 把「BeatBlocks Studio PRO.app」拖到「Applications（應用程式）」。
+3. 開啟 BeatBlocks Studio PRO，把音檔拖進多軌時間軸。
 
 首次開啟
 
-本版尚未經 Apple 公證。若 macOS 顯示開發者無法驗證，核對 DMG
-來自上方發行頁後，前往「系統設定 → 隱私權與安全性」，對
-BeatBlocks Studio 點「仍要打開」。Apple 的說明如下。
+本版尚未經 Apple 公證。若 macOS 顯示開發者無法驗證，確認 DMG
+來源後，前往「系統設定 → 隱私權與安全性」，對
+BeatBlocks Studio PRO 點「仍要打開」。Apple 的說明如下。
 https://support.apple.com/zh-tw/102445
 
 使用終端機
@@ -19,36 +18,47 @@ https://support.apple.com/zh-tw/102445
 確認下載來源且 App 已放到「應用程式」後，可開啟「終端機」，
 貼上下方這行並按 Return，然後在 Finder 開啟 App。
 
-xattr -d com.apple.quarantine "/Applications/BeatBlocks Studio.app"
+xattr -d com.apple.quarantine "/Applications/BeatBlocks Studio PRO.app"
 
 這個指令只移除指定 App 的下載隔離標記。如果顯示
 No such xattr，表示這個 App 已經沒有該標記。
 
 Stem、效果和 EQ
 
-選取片段後按右側「讀取 Stem」，可離線分離人聲、旋律／伴奏、
+選取片段後按右側「讀取 Stem」，可離線分離人聲、旋律、
 Bass、鼓聲。App 內含 Stemd 0.3.0 和 Quality 模型。
 內附模型採 CC BY-NC-SA 4.0，限非商業使用。
 https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer
 
-片尾效果包含 Echo Out、Reverb Out、Vinyl Brake。音軌的「FX」
+單曲工具列按 Stem，可選擇要保留的聲部，再套用整首或還原原音。
+單曲和多軌的「持續效果」都可選聲部路由。
+「片尾效果」另外提供 Echo Out、Reverb Out、Vinyl Brake。音軌的「FX」
 可選內建 mda VST3。單曲和多軌 DJ 控制都有高、中、低頻 EQ，
 也可以「重置 EQ」。Ozone、RX 等商用外掛需要各自安裝並授權。
 可直接輸出 WAV 或 MP3 320 kbps。
 
+調音
+
+「調音」可選「單曲調音」或「總輸出調音」。單曲可挑歌並試聽調音前後，
+總輸出處理多軌混音後的 Main Out。兩者都有頻譜、立體聲相位圖、EQ、
+壓縮曲線和峰值限制。兩種調音都可自動分析，匯出混音會套用專案的總輸出設定。
+混音器可調各軌 BPM、EQ、濾波和音量，Main Out 有獨立的總音量。
+「主輸出外掛」可選這台 Mac 已安裝的相容 Audio Unit。
+
 多軌剪輯
 
 ＋／− 放大或縮小時間軸，0 切換單曲與多軌。
+按 L 或播放鍵旁的循環圖示，可開關循環播放。
 按 E 顯示音量線，點一下線條加音量點。
 用指標工具時，可拖方塊的左右邊緣來裁短或拉長。
+開啟「自動接續」時，已有交叉淡化的方塊和接點會留在原位。
 在整首歌曲或完整的自動分段上按右鍵，可重新分析、重切或還原成整首。
 
-在齒輪的「快捷鍵配置」可選 Adobe Audition 或 djay Pro 配置。
-Adobe Audition 配置增加 Home／End、⌘方向鍵、⌘K 等編輯快捷鍵。
-djay Pro 配置增加按拍跳轉、變速、音高鎖定、EQ 和單曲 Cue 快捷鍵。
+從齒輪開啟「快捷鍵說明」，可查看各工作區的可用按鍵。
+「拍格」關閉時，時間軸保留秒數刻度和標記。
 
-在「視窗 → 右側內容」可勾選要顯示的區塊，各區塊都可展開或收起。
-八拍選段預設展開，可快速選擇 1/2、1、12、1234、12345678。
+在「調整」旁按「右側內容」可勾選要顯示的區塊，各區塊都可展開或收起。
+八拍選段預設展開，可勾選段落編號來保留需要的八拍。
 按 LR 顯示藍色聲道平衡線，點一下可加點，上拖偏左、下拖偏右。
 波形基準線可在齒輪切換。新版通知可在齒輪開關，也能從 App 選單
 的「檢查更新…」手動查看。網頁版請開啟同一個 DMG 裡的「使用說明.html」。
@@ -57,8 +67,8 @@ DJ 混音區右側分隔線可拖窄或拖寬。旋鈕會跟著面板縮放。
 在同一軌點選不同歌曲的方塊，會顯示該方塊的 BPM。
 單曲量化線預設 1 個八拍。
 
-編曲模式
+開啟與儲存 Session
 
-在多軌旁切到「編曲」，從素材庫選歌並在波形上拉出取樣範圍，
-再指定 Pad 或沿拍格切格。點步進格編排場景，可重複並排序場景，
-也可以試聽後送到多軌，繼續剪輯和匯出。
+選「檔案 → 開啟 Session…」可開啟 BeatBlocks 專案，也可選 Adobe Audition 的
+.sesx 後確認轉檔匯入。第一次儲存或另存時，可選複製音檔到 Conformed Files，
+或保留音檔原位。自動備份會存入 Backup，可在設定調整。

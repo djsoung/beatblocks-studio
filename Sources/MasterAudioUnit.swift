@@ -1,5 +1,7 @@
+import AppKit
 import AVFoundation
 import AudioToolbox
+import CoreAudioKit
 import Darwin
 import Foundation
 
@@ -10,6 +12,7 @@ struct MasterEffect: Codable, Sendable, Hashable, Identifiable {
     let name: String
     var parameterValues: [UInt64: Double] = [:]
     var bypassed = false
+    var nativeState: Data?
 
     var id: String { "\(type):\(subtype):\(manufacturer)" }
 
@@ -39,6 +42,129 @@ enum MasterAudioUnit {
         var errorDescription: String? { message }
     }
 
+    @MainActor
+    final class Editor {
+        let originalEffect: MasterEffect
+        let viewController: NSViewController
+        private let unit: AVAudioUnit
+
+        fileprivate init(effect: MasterEffect, unit: AVAudioUnit, viewController: NSViewController) {
+            originalEffect = effect
+            self.unit = unit
+            self.viewController = viewController
+        }
+
+        var preferredSize: NSSize {
+            let sizes = [viewController.preferredContentSize, viewController.view.frame.size,
+                         viewController.view.fittingSize]
+            return sizes.first { $0.width.isFinite && $0.height.isFinite && $0.width > 10 && $0.height > 10 }
+                ?? NSSize(width: 880, height: 560)
+        }
+
+        func storedEffect() throws -> MasterEffect {
+            try MasterAudioUnit.snapshot(originalEffect, from: unit)
+        }
+    }
+
+    @MainActor
+    static func openEditor(for effect: MasterEffect) async throws -> Editor {
+        let unit = try await makeUnit(effect)
+        try Task.checkCancellation()
+        let prepared = try prepareEditorUnit(unit, for: effect)
+        var opened = false
+        defer {
+            if prepared, !opened { unit.auAudioUnit.deallocateRenderResources() }
+        }
+
+        let modernController = await unit.auAudioUnit.requestViewController()
+        try Task.checkCancellation()
+        if let controller = modernController ?? cocoaViewController(for: unit) {
+            opened = true
+            return Editor(effect: effect, unit: unit, viewController: controller)
+        }
+        throw Failure(message: "「\(effect.name)」沒有提供可開啟的原生 AU 介面。可以使用下方的通用參數。")
+    }
+
+    @MainActor
+    private static func prepareEditorUnit(_ unit: AVAudioUnit, for effect: MasterEffect) throws -> Bool {
+        let au = unit.auAudioUnit
+        guard effect.manufacturer != kAudioUnitManufacturer_Apple, !au.renderResourcesAllocated,
+              au.isLoadedInProcess || cocoaViewInfoLength(unit.audioUnit) != nil else { return false }
+
+        do {
+            guard au.inputBusses.count > 0, au.outputBusses.count > 0,
+                  let stereo = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
+                throw Failure(message: AppText.label("外掛沒有可用的音訊輸入或輸出。"))
+            }
+            let input = au.inputBusses[0]
+            let output = au.outputBusses[0]
+            let originalInput = input.format
+            let originalOutput = output.format
+            do {
+                try input.setFormat(stereo)
+                try output.setFormat(stereo)
+            } catch {
+                // Some editors only support the component's default channel configuration.
+                if input.format != originalInput { try input.setFormat(originalInput) }
+                if output.format != originalOutput { try output.setFormat(originalOutput) }
+            }
+            au.maximumFramesToRender = blockSize
+            // Legacy Cocoa editors may read processor state on their first AppKit window attachment.
+            try au.allocateRenderResources()
+            return true
+        } catch {
+            if au.renderResourcesAllocated { au.deallocateRenderResources() }
+            throw Failure(message: AppText.format("無法準備 AU「%@」的原生介面。可以使用下方的通用參數。\n%@",
+                                                  effect.name, error.localizedDescription))
+        }
+    }
+
+    private static func cocoaViewInfoLength(_ au: AudioUnit) -> UInt32? {
+        var length: UInt32 = 0
+        guard AudioUnitGetPropertyInfo(au, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, &length, nil) == noErr,
+              length >= MemoryLayout<AudioUnitCocoaViewInfo>.size else { return nil }
+        return length
+    }
+
+    @MainActor
+    private static func cocoaViewController(for unit: AVAudioUnit) -> NSViewController? {
+        let au = unit.audioUnit
+        guard var length = cocoaViewInfoLength(au),
+              let nameOffset = MemoryLayout<AudioUnitCocoaViewInfo>.offset(of: \.mCocoaAUViewClass) else { return nil }
+        let property = kAudioUnitProperty_CocoaUI
+        let scope = kAudioUnitScope_Global
+        let capacity = length
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(capacity),
+                                                        alignment: MemoryLayout<AudioUnitCocoaViewInfo>.alignment)
+        defer { storage.deallocate() }
+        guard AudioUnitGetProperty(au, property, scope, 0, storage, &length) == noErr,
+              length <= capacity,
+              length >= MemoryLayout<AudioUnitCocoaViewInfo>.size else { return nil }
+        let bundleReference = storage.load(as: Unmanaged<CFURL>?.self)
+        let names = storage.advanced(by: nameOffset).assumingMemoryBound(to: Unmanaged<CFString>?.self)
+        let count = (Int(length) - nameOffset) / MemoryLayout<Unmanaged<CFString>?>.stride
+        let candidates = (0..<count).compactMap { names[$0]?.takeRetainedValue() as String? }
+        guard let bundleLocation = bundleReference?.takeRetainedValue(),
+              let bundle = Bundle(url: bundleLocation as URL) else { return nil }
+        let selector = NSSelectorFromString("uiViewForAudioUnit:withSize:")
+        for name in candidates {
+            guard let factoryType = bundle.classNamed(name) as? NSObject.Type,
+                  let method = class_getInstanceMethod(factoryType, selector),
+                  let factory = (factoryType as AnyObject).perform(NSSelectorFromString("new"))?
+                    .takeRetainedValue() as? NSObject else { continue }
+            // The legacy factory protocol isn't imported into Swift by the SDK's AudioToolbox module.
+            typealias CreateView = @convention(c) (NSObject, Selector, AudioUnit, NSSize) -> Unmanaged<NSView>?
+            let makeView = unsafeBitCast(method_getImplementation(method), to: CreateView.self)
+            guard let view = makeView(factory, selector, au, NSSize(width: 880, height: 560))?
+                .takeUnretainedValue() else { continue }
+            let controller = NSViewController()
+            controller.view = view
+            controller.preferredContentSize = view.frame.size
+            return controller
+        }
+        return nil
+    }
+
     static func availableEffects() -> [MasterEffect] {
         let description = AudioComponentDescription(componentType: kAudioUnitType_Effect,
             componentSubType: 0, componentManufacturer: 0, componentFlags: 0, componentFlagsMask: 0)
@@ -54,6 +180,10 @@ enum MasterAudioUnit {
 
     static func parameters(for effect: MasterEffect) async throws -> [MasterEffectParameter] {
         let unit = try await makeUnit(effect)
+        return parameters(on: unit)
+    }
+
+    private static func parameters(on unit: AVAudioUnit) -> [MasterEffectParameter] {
         return (unit.auAudioUnit.parameterTree?.allParameters ?? []).compactMap { parameter in
             guard parameter.flags.contains(.flag_IsWritable), parameter.minValue.isFinite,
                   parameter.maxValue.isFinite, parameter.maxValue > parameter.minValue,
@@ -62,6 +192,25 @@ enum MasterAudioUnit {
                                          minValue: Double(parameter.minValue), maxValue: Double(parameter.maxValue),
                                          value: Double(parameter.value), unitName: parameter.unitName)
         }
+    }
+
+    private static func snapshot(_ effect: MasterEffect, from unit: AVAudioUnit) throws -> MasterEffect {
+        var updated = effect
+        if let state = unit.auAudioUnit.fullStateForDocument ?? unit.auAudioUnit.fullState {
+            do {
+                updated.nativeState = try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
+                updated.parameterValues = [:]
+            } catch {
+                throw Failure(message: "無法儲存 AU「\(effect.name)」的完整設定。\(error.localizedDescription)")
+            }
+        } else {
+            let values = parameters(on: unit)
+            guard effect.nativeState == nil, !values.isEmpty else {
+                throw Failure(message: "AU「\(effect.name)」沒有提供可儲存的設定。")
+            }
+            updated.parameterValues = Dictionary(values.map { ($0.address, $0.value) }, uniquingKeysWith: { _, value in value })
+        }
+        return updated
     }
 
     // The dry mix establishes the duration. Effect tails beyond the session end are excluded.
@@ -105,6 +254,13 @@ enum MasterAudioUnit {
         }
         do {
             let unit = try await AVAudioUnit.instantiate(with: effect.componentDescription, options: [])
+            if let data = effect.nativeState {
+                let contents = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+                guard let state = contents as? [String: Any] else {
+                    throw Failure(message: "AU 已儲存的設定格式無法讀取。")
+                }
+                unit.auAudioUnit.fullStateForDocument = state
+            }
             let tree = unit.auAudioUnit.parameterTree
             for (address, value) in effect.parameterValues {
                 guard value.isFinite, let parameter = tree?.parameter(withAddress: address),

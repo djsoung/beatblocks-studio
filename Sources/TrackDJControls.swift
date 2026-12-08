@@ -3,7 +3,8 @@ import SwiftUI
 struct TrackDJControls: View {
     let mixer: TrackDJMixer
     let volume: Double
-    let levels: [Float]
+    let meters: PlaybackMeters
+    let trackID: UUID
     let bpm: Double?
     let originalBPM: Double?
     let clip: TimelineClip?
@@ -23,6 +24,8 @@ struct TrackDJControls: View {
     private var dialHitWidth: Double { 26 + 12 * sizeFraction }
     private var captionSize: Double { 7 + 2 * sizeFraction }
     private var tempoButtonHeight: CGFloat { 23 + 9 * sizeFraction }
+    private var volumeFieldHeight: CGFloat { 16 + 4 * sizeFraction }
+    private var faderSpacing: Double { 2 + 2 * sizeFraction }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -41,18 +44,18 @@ struct TrackDJControls: View {
                                 onChange: { adjustMixer(\.filter, $0) })
                 }
             }
-            VStack(spacing: 2 + 2 * sizeFraction) {
+            VStack(spacing: faderSpacing) {
                 HStack(spacing: 4) {
                     DJMixerFader(volume: volume, tint: tint, thumbHeight: 8 + 5 * sizeFraction,
                                  onChange: adjustVolume)
                         .frame(width: 24 + 6 * sizeFraction)
-                    TrackLevelMeter(levels: levels)
+                    PlaybackTrackLevelMeter(meters: meters, trackID: trackID)
                 }
-                .frame(height: height - 14 - 4 * sizeFraction)
-                Text(volume.formatted(.percent.precision(.fractionLength(0))))
-                    .font(.system(size: 9 + sizeFraction, weight: .medium, design: .monospaced))
-                    .foregroundStyle(BeatBlocksPalette.secondary)
-                    .accessibilityHidden(true)
+                .frame(height: max(1, height - volumeFieldHeight - faderSpacing))
+                TrackVolumeField(volume: volume, tint: tint, fieldHeight: volumeFieldHeight,
+                                 font: .system(size: 9 + sizeFraction, weight: .semibold, design: .monospaced),
+                                 onChange: adjustVolume)
+                    .frame(width: 46 + 8 * sizeFraction)
             }
         }
         .frame(maxWidth: .infinity)
@@ -193,6 +196,85 @@ struct DJTempoField: View {
             return
         }
         onChange(value)
+    }
+}
+
+struct TrackVolumeField: View {
+    let volume: Double
+    let tint: Color
+    var title = "音軌音量"
+    var fieldHeight: CGFloat = 22
+    var font: Font = .system(size: 11, weight: .semibold, design: .monospaced)
+    let onChange: (Double) -> Void
+
+    @Environment(\.locale) private var locale
+    @FocusState private var focused: Bool
+    @State private var draft: String?
+    @State private var rejected = false
+
+    private var display: String {
+        volume.formatted(.percent.locale(locale).precision(.fractionLength(0...2)).grouping(.never))
+    }
+
+    private var rangeHelp: String { AppText.label("輸入 0 至 150%，按 Return 或點其他地方套用") }
+
+    var body: some View {
+        TextField(AppText.label(title), text: Binding(get: { draft ?? display }, set: { draft = $0; rejected = false }))
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.center)
+            .font(font)
+            .foregroundStyle(rejected ? Color.orange : tint)
+            .frame(height: fieldHeight)
+            .background {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(focused ? BeatBlocksPalette.well : BeatBlocksPalette.control)
+                    .contentShape(Rectangle())
+                    .onTapGesture { focused = true }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(rejected ? Color.orange : BeatBlocksPalette.line)
+                    .allowsHitTesting(false)
+            }
+            .focused($focused)
+            .onChange(of: focused) { _, editing in
+                if editing { rejected = false }
+                else { commit() }
+            }
+            .onSubmit {
+                commit()
+                focused = false
+            }
+            .accessibilityLabel(AppText.label(title))
+            .accessibilityHint(rangeHelp)
+            .help(rangeHelp)
+    }
+
+    private func commit() {
+        guard let draft else { return }
+        self.draft = nil
+        guard let updated = Self.parseVolume(draft, locale: locale) else {
+            rejected = true
+            return
+        }
+        if updated != volume { onChange(updated) }
+    }
+
+    private static func parseVolume(_ input: String, locale: Locale) -> Double? {
+        let percent = NumberFormatter()
+        percent.locale = locale
+        percent.numberStyle = .percent
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let suffix = [percent.percentSymbol ?? "%", "%", "％"].first(where: { !$0.isEmpty && text.hasSuffix($0) }) {
+            text = text.dropLast(suffix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let digits = text.components(separatedBy: locale.decimalSeparator ?? ".")
+        let number: FloatingPointFormatStyle<Double> = .number.locale(locale).grouping(.never)
+        guard digits.count <= 2, digits.contains(where: { !$0.isEmpty }),
+              digits.allSatisfy({ $0.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains) }),
+              let value = try? number.parseStrategy.parse(text),
+              value.isFinite, (0...150).contains(value) else { return nil }
+        return value / 100
     }
 }
 

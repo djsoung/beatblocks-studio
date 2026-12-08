@@ -3,7 +3,8 @@ import SwiftUI
 struct TimelineOverview: View {
     let tracks: [TrackLane]
     let duration: Double
-    let playhead: Double
+    let running: Bool
+    let playhead: () -> Double
     let viewport: TimelineVisibleRange
     let onNavigate: (Double) -> Void
     let onResize: (Double, Double) -> Void
@@ -37,15 +38,9 @@ struct TimelineOverview: View {
                 guard width > 1, size.height > 1 else { return }
                 drawTracks(in: context, size: size, extent: extent)
                 drawViewport(range, in: context, size: size, extent: extent)
-                if playhead.isFinite, (0...extent).contains(playhead) {
-                    let x = min(width - 0.5, max(0.5, playhead / extent * width))
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: 1))
-                    line.addLine(to: CGPoint(x: x, y: size.height - 1))
-                    context.stroke(line, with: .color(cursor), lineWidth: 1.25)
-                }
             }
             .background(bed)
+            .overlay { playbackCursor(width: width, extent: extent) }
             .contentShape(Rectangle())
             .gesture(dragGesture(width: width, extent: extent, viewport: range))
             .help("拖曳可視範圍移動時間軸，拖曳兩側調整縮放。也可以點擊總覽定位。")
@@ -73,6 +68,22 @@ struct TimelineOverview: View {
         .onChange(of: dragging) { _, active in
             if !active { drag = nil }
         }
+    }
+
+    private func playbackCursor(width: Double, extent: Double) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running)) { _ in
+            let time = playhead()
+            Canvas { context, size in
+                guard width > 1, size.height > 1, time.isFinite, (0...extent).contains(time) else { return }
+                let x = min(width - 0.5, max(0.5, time / extent * width))
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: 1))
+                line.addLine(to: CGPoint(x: x, y: size.height - 1))
+                context.stroke(line, with: .color(cursor), lineWidth: 1.25)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var projectExtent: Double {

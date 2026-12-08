@@ -3,20 +3,40 @@ import SwiftUI
 struct TrackEffectPanel: View {
     @ObservedObject var model: SessionModel
     let trackID: UUID
+
+    var body: some View {
+        InsertEffectPanel(title: "音軌效果", selected: Binding(
+            get: { model.session.tracks.first { $0.id == trackID }?.effect },
+            set: { model.setTrackEffect($0, on: trackID) }
+        ), disabled: model.busy != nil)
+    }
+}
+
+struct InsertEffectPanel: View {
+    let title: String
+    @Binding var selected: TrackEffect?
+    let disabled: Bool
+
     @State private var effects: [TrackEffect] = []
     @State private var parameters: [MasterEffectParameter] = []
     @State private var draft: [UInt64: Double] = [:]
     @State private var loading = false
     @State private var loadError: String?
 
-    private var selected: TrackEffect? { model.session.tracks.first { $0.id == trackID }?.effect }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(AppText.label("音軌效果")).font(.headline)
+            Text(AppText.label(title)).font(.headline)
             Picker(AppText.label("外掛"), selection: Binding(
                 get: { selected?.id },
-                set: { id in model.setTrackEffect(effects.first { $0.id == id }, on: trackID) }
+                set: { id in
+                    guard id != selected?.id else { return }
+                    if let id {
+                        guard let effect = effects.first(where: { $0.id == id }) else { return }
+                        selected = effect
+                    } else {
+                        selected = nil
+                    }
+                }
             )) {
                 Text(AppText.label("無效果")).tag(nil as String?)
                 if let selected, !effects.contains(where: { $0.id == selected.id }) {
@@ -26,13 +46,13 @@ struct TrackEffectPanel: View {
                     Text(verbatim: effectLabel(effect)).tag(Optional(effect.id))
                 }
             }
-            if let selected {
+            if let effect = selected {
                 Toggle(AppText.label("旁通"), isOn: Binding(
                     get: { self.selected?.bypassed ?? false },
                     set: { value in
-                        var updated = selected
-                        updated.bypassed = value
-                        model.setTrackEffect(updated, on: trackID)
+                        guard var current = selected, current.id == effect.id else { return }
+                        current.bypassed = value
+                        selected = current
                     }
                 )).toggleStyle(.checkbox)
                 if loading {
@@ -40,11 +60,11 @@ struct TrackEffectPanel: View {
                 } else if let loadError {
                     Text(verbatim: loadError).font(.caption).foregroundStyle(.orange)
                 } else if !parameters.isEmpty {
-                    parameterControls(selected)
+                    parameterControls(effect)
                 }
             }
         }
-        .disabled(model.busy != nil)
+        .disabled(disabled)
         .frame(width: 330)
         .padding(14)
         .onAppear { effects = TrackEffect.availableEffects() }
@@ -83,15 +103,16 @@ struct TrackEffectPanel: View {
                 }
             }.frame(maxHeight: 240)
             Button(AppText.label("套用參數")) {
-                var updated = effect
-                updated.setParameters(draft)
-                model.setTrackEffect(updated, on: trackID)
+                guard var current = selected, current == effect else { return }
+                current.setParameters(draft)
+                selected = current
                 draft = [:]
             }.disabled(draft.isEmpty)
         }
     }
 
     private func loadParameters(_ effect: TrackEffect?) async {
+        guard !Task.isCancelled, selected == effect else { return }
         parameters = []
         draft = [:]
         loadError = nil

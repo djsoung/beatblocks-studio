@@ -6,6 +6,23 @@ import UniformTypeIdentifiers
 
 extension UTType {
     static let beatBlocksSession = UTType(exportedAs: "local.djsoung.beatblocks.session", conformingTo: .json)
+    static let beatBlocksAuditionSession = UTType(importedAs: "local.djsoung.beatblocks.audition-session",
+                                                 conformingTo: .xml)
+    static var auditionSessionTypes: [UTType] {
+        guard let registered = UTType(filenameExtension: "sesx"), registered != beatBlocksAuditionSession else {
+            return [beatBlocksAuditionSession]
+        }
+        return [beatBlocksAuditionSession, registered]
+    }
+}
+
+extension SessionMediaStorage {
+    var optionTitle: String {
+        switch self {
+        case .copyInProject: "複製音檔到 Conformed Files"
+        case .referenceOriginal: "保留音檔原位"
+        }
+    }
 }
 
 struct SourceAuditionSettings: Equatable, Sendable {
@@ -13,6 +30,23 @@ struct SourceAuditionSettings: Equatable, Sendable {
     var rate = 1.0
     var preservePitch = true
     var volume = 1.0
+    var continuousFX = ClipContinuousSettings()
+    var insertEffect: TrackEffect?
+    var mastering = MasteringSettings()
+
+    var activeContinuousFX: ClipContinuousSettings {
+        BuildEdition.isPro ? continuousFX.normalized : ClipContinuousSettings()
+    }
+
+    var hasEffects: Bool {
+        insertEffect?.bypassed == false || activeContinuousFX.audible || (BuildEdition.isPro && mastering.isActive)
+    }
+}
+
+struct SourceStemAudition: Equatable, Sendable {
+    let sourceID: UUID
+    let part: StemPart
+    let range: ClosedRange<Double>
 }
 
 struct SourceMedia: Identifiable, Codable, Sendable {
@@ -24,6 +58,7 @@ struct SourceMedia: Identifiable, Codable, Sendable {
     var beatGridCalibrated: Bool?
     var beatGridDiagnostics: BeatGridDiagnostics?
     var stemPaths: [String: String]?
+    var wholeSongStemParts: Set<StemPart>?
     var sourceMarkers: [SessionMarker]?
     var djCueTimes: [Double?]?
     var segments: [SourceSegment]
@@ -63,10 +98,13 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     var position = 0.0
     var fadeIn = 0.0
     var fadeOut = 0.0
+    var fadeInBend: Double?
+    var fadeOutBend: Double?
     var transition = 0.024
     var manualCrossfade: Bool?
     var crossfadeFrom: UUID?
     var crossfadeWidth: Double?
+    var crossfadeBend: Double?
     var splitGroup: UUID?
     var clipGroup: UUID?
     var mutedSetting: Bool?
@@ -75,6 +113,7 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     var pitchLockSetting: Bool?
     var stemSelection: [String]?
     var outPreset: ClipOutPreset?
+    var continuousFX: ClipContinuousSettings?
     var outEffectEnabled: Bool?
     var outBeatDivision: ClipOutBeatDivision?
     var outEffectRoute: Set<StemPart>?
@@ -118,24 +157,41 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     }
     var isOutEffectEnabled: Bool { outPreset != nil && outEffectEnabled != false }
     var hasAudibleOutEffect: Bool { !muted && hasRoutedOutEffect }
+    var continuousFXSettings: ClipContinuousSettings { continuousFX?.normalized ?? ClipContinuousSettings() }
+    var hasAudibleContinuousEffect: Bool {
+        guard BuildEdition.isPro else { return false }
+        let settings = continuousFXSettings
+        return !muted && settings.audible && !audibleStemParts.isEmpty
+            && (settings.route.map { !$0.isDisjoint(with: audibleStemParts) } ?? true)
+    }
 
     private var hasRoutedOutEffect: Bool {
         let audible = audibleStemParts
-        guard isOutEffectEnabled, outEffectStrength > 0, !audible.isEmpty else { return false }
+        guard BuildEdition.isPro, isOutEffectEnabled, outEffectStrength > 0, !audible.isEmpty else { return false }
         return outEffectRoute.map { !$0.isDisjoint(with: audible) } ?? true
     }
     var requiredStemParts: Set<StemPart> {
         let audible = audibleStemParts
-        return audible.count < StemPart.allCases.count || (outEffectRoute != nil && hasRoutedOutEffect) ? audible : []
+        let needsRoutedEffect = (outEffectRoute != nil && hasRoutedOutEffect)
+            || (continuousFXSettings.route != nil && hasAudibleContinuousEffect)
+        return audible.count < StemPart.allCases.count || needsRoutedEffect ? audible : []
+    }
+
+    fileprivate func inheritingStems(from source: SourceMedia?) -> TimelineClip {
+        guard stemSelection == nil, let parts = source?.wholeSongStemParts else { return self }
+        var clip = self
+        clip.stemSelection = parts.map(\.rawValue).sorted()
+        return clip
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, source, title, start, end, position, fadeIn, fadeOut, transition
         case manualCrossfade, crossfadeFrom, crossfadeWidth, splitGroup, stemSelection, outPreset
+        case fadeInBend, fadeOutBend, crossfadeBend
         case clipGroup
         case mutedSetting = "muted"
         case analyzedRange
-        case outBeatDivision, outEffectRoute, outEffectEnabled
+        case outBeatDivision, outEffectRoute, outEffectEnabled, continuousFX
         case outEffectStrengthSetting = "outEffectStrength"
         case rateSetting = "rate"
         case pitchLockSetting = "preservePitch"
@@ -170,6 +226,7 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
             && muted == right.muted
             && stemSelection == right.stemSelection
             && outPreset == nil && right.outPreset == nil
+            && continuousFXSettings == right.continuousFXSettings
             && gainDB == right.gainDB
             && sharesGainEnvelope(with: right)
             && sharesPanEnvelope(with: right)
@@ -223,6 +280,7 @@ struct CrossfadeWindow: Identifiable, Sendable {
     let end: Double
     let isFixed: Bool
     let touchingJoin: Double?
+    let bend: Double
 
     var id: UUID { incomingClipID }
     var duration: Double { end - start }
@@ -311,11 +369,13 @@ struct TrackLane: Identifiable, Codable, Sendable {
         return min(right.transition, availableLeft / 3, availableRight / 3)
     }
 
-    mutating func reflow() {
-        guard automatic else { return }
-        for index in clips.indices {
-            let start = index > 0 ? clips[index - 1].finish - plannedOverlap(before: index) : 0
-            clips[index].position = start
+    mutating func reflow(startingAt previousStart: Double? = nil, keepingPositions anchored: Set<UUID>) {
+        guard automatic, let first = clips.first else { return }
+        let start = previousStart ?? first.position
+        for index in clips.indices where !anchored.contains(clips[index].id) {
+            clips[index].position = index > 0
+                ? clips[index - 1].finish - plannedOverlap(before: index)
+                : start
         }
     }
 }
@@ -341,19 +401,35 @@ struct MusicSession: Codable, Sendable {
     var markers: [SessionMarker] = []
     var masterEffect: MasterEffect?
     var arrangement: ArrangementProject?
+    var mastering: MasteringSettings?
+    var mediaStorage: SessionMediaStorage?
+    private var storedMasterVolume: Double?
+    var masterVolume: Double {
+        get { storedMasterVolume ?? 1 }
+        set {
+            let value = Self.normalizedMasterVolume(newValue)
+            storedMasterVolume = value == 1 ? nil : value
+        }
+    }
     var duration: Double { tracks.flatMap(\.clips).map(\.finish).max() ?? 0 }
 
-    private enum CodingKeys: String, CodingKey { case version, sources, tracks, markers, masterEffect, arrangement }
+    private enum CodingKeys: String, CodingKey {
+        case version, sources, tracks, markers, masterEffect, arrangement, mastering, mediaStorage
+        case storedMasterVolume = "masterVolume"
+    }
 
     init(version: Int = 1, sources: [SourceMedia] = [],
          tracks: [TrackLane] = [TrackLane(name: "編舞音軌"), TrackLane(name: "音軌 2", automatic: false)],
-         markers: [SessionMarker] = [], masterEffect: MasterEffect? = nil, arrangement: ArrangementProject? = nil) {
+         markers: [SessionMarker] = [], masterEffect: MasterEffect? = nil, arrangement: ArrangementProject? = nil,
+         mastering: MasteringSettings? = nil, masterVolume: Double = 1) {
         self.version = version
         self.sources = sources
         self.tracks = tracks
         self.markers = markers
         self.masterEffect = masterEffect
         self.arrangement = arrangement
+        self.mastering = mastering
+        self.masterVolume = masterVolume
     }
 
     init(from decoder: Decoder) throws {
@@ -363,9 +439,16 @@ struct MusicSession: Codable, Sendable {
         tracks = try values.decode([TrackLane].self, forKey: .tracks)
         markers = try values.decodeIfPresent([SessionMarker].self, forKey: .markers) ?? []
         masterEffect = try values.decodeIfPresent(MasterEffect.self, forKey: .masterEffect)
+        mastering = try values.decodeIfPresent(MasteringSettings.self, forKey: .mastering)
+        mediaStorage = try? values.decode(SessionMediaStorage.self, forKey: .mediaStorage)
         let sourceDurations = Dictionary(sources.map { ($0.id, $0.duration) }, uniquingKeysWith: min)
         arrangement = (try? values.decode(ArrangementProject.self, forKey: .arrangement))?
             .keepingSamples(in: sourceDurations)
+        masterVolume = (try? values.decode(Double.self, forKey: .storedMasterVolume)) ?? 1
+    }
+
+    fileprivate static func normalizedMasterVolume(_ value: Double) -> Double {
+        value.isFinite ? min(1.5, max(0, value)) : 1
     }
 }
 
@@ -375,12 +458,44 @@ struct SessionIssue: LocalizedError {
 }
 
 @MainActor
+final class PlaybackMeters: ObservableObject {
+    @Published private(set) var output: [Float] = [-60, -60]
+    @Published private(set) var tracks: [UUID: [Float]] = [:]
+
+    func updateOutput(left: Float, right: Float) {
+        if output[0] != left || output[1] != right { output = [left, right] }
+    }
+
+    func updateTracks(_ values: [UUID: [Float]]) {
+        if tracks != values { tracks = values }
+    }
+
+    func clear() {
+        updateOutput(left: -60, right: -60)
+        updateTracks([:])
+    }
+}
+
+struct SessionHistoryRow: Identifiable {
+    enum ID: Hashable {
+        case earliest
+        case edit(UUID)
+    }
+
+    let id: ID
+    let label: String
+    var isCurrent = false
+    var isRedo = false
+}
+
+@MainActor
 final class SessionModel: ObservableObject {
     private struct CrossfadePair {
         let outgoing: TimelineClipPlacement
         let incoming: TimelineClipPlacement
 
-        func window(width: Double?, fixed: Bool, outgoingSourceEnd: Double? = nil) -> CrossfadeWindow? {
+        func window(width: Double?, fixed: Bool, bend: Double = 0,
+                    outgoingSourceEnd: Double? = nil) -> CrossfadeWindow? {
             let left = outgoing.clip
             let right = incoming.clip
             let start = max(left.position, right.position)
@@ -396,7 +511,7 @@ final class SessionModel: ObservableObject {
                 return CrossfadeWindow(outgoingClipID: left.id, incomingClipID: right.id,
                                        outgoingTrackID: outgoing.trackID, incomingTrackID: incoming.trackID,
                                        overlapStart: start, overlapEnd: end, start: centeredStart,
-                                       end: centeredStart + effective, isFixed: fixed, touchingJoin: nil)
+                                       end: centeredStart + effective, isFixed: fixed, touchingJoin: nil, bend: bend)
             }
 
             guard abs(left.finish - right.position) <= 0.000_001,
@@ -411,15 +526,19 @@ final class SessionModel: ObservableObject {
             return CrossfadeWindow(outgoingClipID: left.id, incomingClipID: right.id,
                                    outgoingTrackID: outgoing.trackID, incomingTrackID: incoming.trackID,
                                    overlapStart: join - before, overlapEnd: join + after, start: join - beforeUsed,
-                                   end: join + effective - beforeUsed, isFixed: fixed, touchingJoin: join)
+                                   end: join + effective - beforeUsed, isFixed: fixed, touchingJoin: join, bend: bend)
         }
     }
 
     private struct ImportQueue {
-        let seedTimeline: Bool
-        var files: [URL] = []
+        var files: [(url: URL, seedTimeline: Bool)] = []
         var paths: Set<String> = []
         var next = 0
+    }
+
+    private enum ArrangementAudition: Equatable {
+        case pad(Int)
+        case playback(ArrangementPlayback)
     }
 
     private struct ClipboardClip {
@@ -427,14 +546,24 @@ final class SessionModel: ObservableObject {
         let clip: TimelineClip
     }
 
-    private struct HistoryEntry {
+    private struct HistorySnapshot {
         var project: MusicSession
-        let affectsAudio: Bool
-        let label: String
         let selection: Set<UUID>
         let primary: UUID?
         let track: UUID?
         let source: UUID?
+    }
+
+    private struct HistoryEntry {
+        let id = UUID()
+        let affectsAudio: Bool
+        let label: String
+        var snapshot: HistorySnapshot
+
+        var project: MusicSession {
+            get { snapshot.project }
+            set { snapshot.project = newValue }
+        }
     }
 
     private struct ClipAudioPart {
@@ -442,13 +571,54 @@ final class SessionModel: ObservableObject {
         let audio: SongAudio
     }
 
+    private struct ClipAudioGroup {
+        let audio: SongAudio
+        var additionalAudio: [SongAudio] = []
+        let outEffect: ClipOutEffect?
+        let continuousEffect: ClipContinuousEffect?
+
+        func canAdd(_ part: SongAudio, out: ClipOutEffect?, continuous: ClipContinuousEffect?) -> Bool {
+            (1...2).contains(audio.channels.count) && audio.channels.count == part.channels.count
+                && audio.sampleRate == part.sampleRate && audio.duration == part.duration
+                && outEffect == out && continuousEffect?.settings == continuous?.settings
+                && continuousEffect?.beatLength == continuous?.beatLength
+        }
+    }
+
+    private func groupClipAudio(_ parts: [ClipAudioPart], combining: Bool,
+                                out: (ClipAudioPart) -> ClipOutEffect? = { _ in nil },
+                                continuous: (ClipAudioPart) -> ClipContinuousEffect?) -> [ClipAudioGroup] {
+        var groups: [ClipAudioGroup] = []
+        for part in parts {
+            let partOut = out(part)
+            let partContinuous = continuous(part)
+            if combining, let index = groups.firstIndex(where: {
+                $0.canAdd(part.audio, out: partOut, continuous: partContinuous)
+            }) {
+                groups[index].additionalAudio.append(part.audio)
+            } else {
+                groups.append(ClipAudioGroup(audio: part.audio, outEffect: partOut, continuousEffect: partContinuous))
+            }
+        }
+        return groups
+    }
+
     @Published private(set) var session = MusicSession()
-    @Published var sourceID: UUID?
+    @Published var sourceID: UUID? {
+        didSet {
+            if sourceID != oldValue {
+                clearSourceMasteringMonitor()
+                cancelSourceMasteringAnalysis()
+            }
+        }
+    }
     @Published var trackID: UUID?
     @Published private(set) var clipID: UUID?
     @Published private(set) var selectedClipIDs: Set<UUID> = []
     @Published var beatSnap = true
     @Published private(set) var file: URL?
+    private(set) var importedAuditionSessionName: String?
+    @Published private(set) var documentRevision = 0
     @Published private(set) var recentSessions: [URL] =
         (UserDefaults.standard.stringArray(forKey: "beatblocks.recentSessions") ?? []).map { URL(fileURLWithPath: $0) }
     @Published private(set) var dirty = false
@@ -458,38 +628,90 @@ final class SessionModel: ObservableObject {
     @Published private(set) var stemProgress: StemPreparationProgress?
     @Published private(set) var status = "匯入一首歌來開始"
     @Published var error: String?
-    @Published var playhead = 0.0
+    @Published private var restingPlayhead = 0.0
     @Published private(set) var playing = false
+    @Published private(set) var loopPlaybackEnabled = false
     @Published private(set) var previewingSource = false
-    @Published private(set) var outputLevels: [Float] = [-60, -60]
-    @Published private(set) var trackOutputLevels: [UUID: [Float]] = [:]
+    @Published private(set) var seratoPreviewURL: URL?
+    @Published private(set) var sourceStemPreview: SourceStemAudition?
+    @Published private(set) var masteringAuditionBypassed = false
+    @Published private(set) var masteringMonitor: MasteringMonitor?
+    @Published private(set) var sourceMasteringMonitor: MasteringMonitor?
+    @Published private(set) var masteringSuggestion: MasteringSuggestion?
+    @Published private(set) var sourceMasteringSuggestion: MasteringSuggestion?
+    let playbackMeters = PlaybackMeters()
     @Published private var clipboard: [ClipboardClip] = []
     @Published private var redoHistory: [HistoryEntry] = []
 
     private var audio: [UUID: SongAudio] = [:]
     private var stemAudio: [String: SongAudio] = [:]
+    private enum PlayerScope {
+        case timeline, singleSong, audition
+    }
     private var player: AVAudioPlayer?
+    private var playerScope: PlayerScope?
     private var transportRevision = UInt64(0)
     private var previewURL: URL?
+    private var arrangementPreview: ArrangementAudition?
+    private var previewMasteringInputURL: URL?
     private var sourceAuditionRate = 1.0
-    private var sourceAuditionCache: (sourceID: UUID, path: String, settings: SourceAuditionSettings, url: URL)?
+    private var sourceAuditionCache: (sourceID: UUID, path: String, bpm: Double?, settings: SourceAuditionSettings,
+                                      stem: SourceStemAudition?, parts: Set<StemPart>?, url: URL, monitor: MasteringMonitor?)?
+    private var inheritedStemPreviewSourceID: UUID?
+    private var sourceMasteringMonitorPreparation: Task<Void, Never>?
+    private var sourceMasteringMonitorRevision = UInt64(0)
+    private var sourceMasteringAnalysisID: UUID?
+    private var sourceMasteringAnalysisTask: Task<Void, Never>?
     private var previewTrackLevels: [UUID: TrackLevelEnvelope] = [:]
     private var renderedTimelineDuration: Double?
     private var cacheMatchesSession = false
+    private var masteringMonitoringEnabled = false
+    private var masteringMonitorPreparation: Task<Void, Never>?
     private var history: [HistoryEntry] = []
     private var importQueue: ImportQueue?
+    private struct BackupStamp: Equatable {
+        let change: UInt64
+        let retention: Int
+        let customDirectory: URL?
+    }
+    private var changeNumber: UInt64 = 0
+    private var lastBackup: BackupStamp?
+    private var backupWriteInProgress = false
+    private var recoveryID = UUID()
+    /// Whether menu, Finder and sidebar imports may place the first song on an empty multitrack.
+    var seedsTimelineOnImport = true
+    /// True while the current source audition is an arrangement or pad preview.
+    private(set) var arrangementAuditionActive = false
 
     var selectedSource: SourceMedia? { session.sources.first { $0.id == sourceID } }
     var selectedTrack: TrackLane? { session.tracks.first { $0.id == trackID } }
-    var selectedClip: TimelineClip? { session.tracks.flatMap(\.clips).first { $0.id == clipID } }
+    var selectedClip: TimelineClip? {
+        guard let clipID else { return nil }
+        return session.tracks.lazy.flatMap(\.clips).first { $0.id == clipID }
+    }
     var selectedClips: [TimelineClip] { session.tracks.flatMap(\.clips).filter { selectedClipIDs.contains($0.id) } }
-    var sourcePreviewElapsed: Double? { previewingSource ? player.map { $0.currentTime * sourceAuditionRate } : nil }
+    var sourcePreviewElapsed: Double? {
+        guard previewingSource, let player else { return nil }
+        let elapsed = player.currentTime * sourceAuditionRate
+        guard let range = sourceStemPreview?.range else { return elapsed }
+        return min(range.upperBound, range.lowerBound + elapsed)
+    }
+    var sourceMasteringMonitorPosition: Double? {
+        guard sourceMasteringMonitor != nil, previewingSource else { return nil }
+        return player?.currentTime
+    }
+    var timelinePlaying: Bool { playing && !previewingSource }
+    var playhead: Double {
+        get { timelinePlaying ? player?.currentTime ?? restingPlayhead : restingPlayhead }
+        set { if newValue != restingPlayhead { restingPlayhead = newValue } }
+    }
     var playbackDuration: Double {
         if cacheMatchesSession, let renderedTimelineDuration { return renderedTimelineDuration }
         let hasSolo = session.tracks.contains(where: \.solo)
         var end = session.duration
         for track in session.tracks where !track.muted && track.volume > 0 && (!hasSolo || track.solo) {
-            for clip in track.clips where clip.hasAudibleOutEffect {
+            for stored in track.clips {
+                let clip = stored.inheritingStems(from: media(stored.source))
                 if let effect = clipOutEffect(clip, cutoff: clip.finish) {
                     end = max(end, effect.cutoff + effect.tailDuration)
                 }
@@ -500,6 +722,14 @@ final class SessionModel: ObservableObject {
     var canUndo: Bool { !history.isEmpty }
     var canRedo: Bool { !redoHistory.isEmpty }
     var historyLabels: [String] { history.map(\.label) }
+    var historyRows: [SessionHistoryRow] {
+        guard canUndo || canRedo else { return [] }
+        let current = history.last?.id
+        var rows = [SessionHistoryRow(id: .earliest, label: "最早的狀態", isCurrent: current == nil)]
+        rows += history.map { SessionHistoryRow(id: .edit($0.id), label: $0.label, isCurrent: $0.id == current) }
+        rows += redoHistory.reversed().map { SessionHistoryRow(id: .edit($0.id), label: $0.label, isRedo: true) }
+        return rows
+    }
     var canPaste: Bool {
         !clipboard.isEmpty && clipboard.allSatisfy { $0.laneOffset < session.tracks.count && media($0.clip.source) != nil }
     }
@@ -525,7 +755,44 @@ final class SessionModel: ObservableObject {
     }
 
     func activeStems(for clip: TimelineClip) -> Set<StemPart> {
-        clip.audibleStemParts
+        clip.inheritingStems(from: media(clip.source)).audibleStemParts
+    }
+
+    func setSourceStemParts(_ parts: Set<StemPart>, for sourceID: UUID) {
+        guard busy == nil, media(sourceID) != nil else { return }
+        if parts == Set(StemPart.allCases) {
+            restoreSourceStems(for: sourceID)
+        } else if availableStems(parts, for: sourceID) {
+            updateSourceStemParts(parts, for: sourceID)
+        } else {
+            prepareStemAssets(forSource: sourceID, sourceSelection: parts)
+        }
+    }
+
+    func restoreSourceStems(for sourceID: UUID) {
+        updateSourceStemParts(nil, for: sourceID)
+    }
+
+    private func updateSourceStemParts(_ parts: Set<StemPart>?, for sourceID: UUID) {
+        guard busy == nil, let index = session.sources.firstIndex(where: { $0.id == sourceID }),
+              session.sources[index].wholeSongStemParts != parts else { return }
+        if self.sourceID == sourceID { cancelSourceMasteringAnalysis() }
+        let resumeTime = timelinePlaying ? player?.currentTime : nil
+        discardSourceStemAudition(for: sourceID)
+        change(label: sourceStemEditLabel(parts)) { $0.sources[index].wholeSongStemParts = parts }
+        resumeTimeline(at: resumeTime)
+    }
+
+    private func sourceStemEditLabel(_ parts: Set<StemPart>?) -> String {
+        parts == nil ? "還原整首歌曲原音" : "套用整首歌曲 Stem"
+    }
+
+    private func discardSourceStemAudition(for sourceID: UUID) {
+        if inheritedStemPreviewSourceID == sourceID { stop() }
+        if let cache = sourceAuditionCache, cache.sourceID == sourceID, cache.stem == nil {
+            try? FileManager.default.removeItem(at: cache.url)
+            sourceAuditionCache = nil
+        }
     }
 
     func prepareStems(for clipID: UUID) {
@@ -545,7 +812,9 @@ final class SessionModel: ObservableObject {
     }
 
     func restoreOriginalStems(on clipID: UUID) {
-        updateStemSelection(nil, on: clipID)
+        guard let clip = timelineClip(clipID) else { return }
+        let overridesSource = media(clip.source)?.wholeSongStemParts != nil
+        updateStemSelection(overridesSource ? StemPart.allCases.map(\.rawValue).sorted() : nil, on: clipID)
     }
 
     private func availableStems(_ parts: Set<StemPart>, for sourceID: UUID) -> Bool {
@@ -582,24 +851,37 @@ final class SessionModel: ObservableObject {
 
     @discardableResult
     private func prepareRequiredStems(for clipID: UUID, onReady: (() -> Void)? = nil) -> Bool {
-        guard let clip = timelineClip(clipID), !availableStems(clip.requiredStemParts, for: clip.source) else { return false }
+        guard let clip = timelineClip(clipID) else { return false }
+        let resolved = clip.inheritingStems(from: media(clip.source))
+        guard !availableStems(resolved.requiredStemParts, for: clip.source) else { return false }
         prepareStemAssets(for: clipID, applying: nil, recordPreparation: false, onReady: onReady)
         return true
     }
 
     private func prepareStemAssets(for clipID: UUID, applying selection: [String]?,
                                    recordPreparation: Bool = true, onReady: (() -> Void)? = nil) {
-        guard busy == nil, let clip = timelineClip(clipID), let source = media(clip.source),
-              let original = audio[source.id] else { return }
-        if availableStems(Set(StemPart.allCases), for: clip.source) {
-            if let selection { updateStemSelection(selection, on: clipID) }
+        guard let clip = timelineClip(clipID) else { return }
+        prepareStemAssets(forSource: clip.source, clipID: clipID, applying: selection,
+                          recordPreparation: recordPreparation, onReady: onReady)
+    }
+
+    private func prepareStemAssets(forSource sourceID: UUID, clipID: UUID? = nil, applying selection: [String]? = nil,
+                                   sourceSelection: Set<StemPart>? = nil,
+                                   recordPreparation: Bool = true, onReady: (() -> Void)? = nil) {
+        guard busy == nil, let source = media(sourceID) else { return }
+        guard let original = audio[sourceID] else {
+            error = AppText.format("找不到原始音檔「%@」。請放回原位置後重新開啟。", source.label)
+            return
+        }
+        if availableStems(Set(StemPart.allCases), for: sourceID) {
+            if let selection, let clipID { updateStemSelection(selection, on: clipID) }
+            if let sourceSelection { updateSourceStemParts(sourceSelection, for: sourceID) }
             status = "「\(source.label)」的分軌已就緒"
             onReady?()
             return
         }
 
         let sourceName = source.label
-        let sourceID = source.id
         let initial = StemIsolationProgress(stage: source.stemPaths == nil ? .reading : .loadingCached)
         stemProgress = StemPreparationProgress(sourceID: sourceID, sourceName: sourceName, update: initial)
         let report: @Sendable (StemIsolationProgress) async -> Void = { [weak self] update in
@@ -609,10 +891,14 @@ final class SessionModel: ObservableObject {
         busy = "正在準備「\(sourceName)」的人聲、旋律、低音與鼓"
         Task {
             var prepared = false
+            var resumeTime: Double?
             defer {
                 stemProgress = nil
                 busy = nil
-                if prepared { onReady?() }
+                if prepared {
+                    onReady?()
+                    resumeTimeline(at: resumeTime)
+                }
             }
             do {
                 let all = Set(StemPart.allCases)
@@ -628,22 +914,29 @@ final class SessionModel: ObservableObject {
                     return (paths, try Self.readStemAssets(paths, parts: all, matching: original))
                 }.value
 
-                guard let sourceIndex = session.sources.firstIndex(where: { $0.id == source.id }),
-                      let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clipID }) }),
-                      let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clipID }) else { return }
+                guard let sourceIndex = session.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+                let lane = clipID.flatMap { id in session.tracks.firstIndex { $0.clips.contains { $0.id == id } } }
+                let index = lane.flatMap { lane in session.tracks[lane].clips.firstIndex { $0.id == clipID } }
+                if clipID != nil, index == nil { return }
                 stemAudio.merge(decoded) { _, refreshed in refreshed }
-                let before = session.tracks[lane].clips[index].stemSelection
-                if session.sources[sourceIndex].stemPaths != paths || selection.map({ before != $0 }) == true {
+                let before = clipID.flatMap(timelineClip)?.stemSelection
+                let changedSource = sourceSelection.map { source.wholeSongStemParts != $0 } ?? false
+                if session.sources[sourceIndex].stemPaths != paths || selection.map({ before != $0 }) == true || changedSource {
                     let alreadyAudible = session.tracks.flatMap(\.clips).contains {
-                        $0.source == source.id && !$0.requiredStemParts.isEmpty
+                        $0.source == source.id && !$0.inheritingStems(from: source).requiredStemParts.isEmpty
                     }
-                    let affectsAudio = selection != nil || alreadyAudible
+                    let affectsAudio = selection != nil || changedSource || alreadyAudible
                     if recordPreparation {
-                        remember(selection == nil ? "準備分軌" : "套用片段分軌", project: session, affectsAudio: affectsAudio)
+                        let label = sourceSelection != nil ? sourceStemEditLabel(sourceSelection)
+                            : (selection == nil ? "準備分軌" : "套用片段分軌")
+                        remember(label, project: session, affectsAudio: affectsAudio)
                     }
+                    if sourceSelection != nil && timelinePlaying { resumeTime = player?.currentTime }
+                    if changedSource || source.wholeSongStemParts != nil { discardSourceStemAudition(for: sourceID) }
                     var project = session
                     project.sources[sourceIndex].stemPaths = paths
-                    if let selection { project.tracks[lane].clips[index].stemSelection = selection }
+                    if let sourceSelection { project.sources[sourceIndex].wholeSongStemParts = sourceSelection }
+                    if let selection, let lane, let index { project.tracks[lane].clips[index].stemSelection = selection }
                     session = project
                     markChanged(affectsAudio: affectsAudio)
                 }
@@ -700,7 +993,9 @@ final class SessionModel: ObservableObject {
     }
 
     @discardableResult
-    func dropSongs(_ urls: [URL], on track: UUID, at seconds: Double?, snapTolerance: Double = 0.080) -> Bool {
+    func dropSongs(_ urls: [URL], on track: UUID, at seconds: Double?, snapTolerance: Double = 0.080,
+                   musicalGrid: TimelineMusicalGrid? = nil, division: MusicalSnapDivision = .beat) -> Bool {
+        if handleAuditionSessionSelection(urls) { return true }
         guard busy == nil, session.tracks.contains(where: { $0.id == track }),
               seconds?.isFinite != false else { return false }
         var paths: Set<String> = []
@@ -712,11 +1007,15 @@ final class SessionModel: ObservableObject {
         busy = "正在讀取音檔"
         error = nil
         stop()
-        Task { await processSongDrop(files, on: track, at: seconds, snapTolerance: snapTolerance) }
+        Task {
+            await processSongDrop(files, on: track, at: seconds, snapTolerance: snapTolerance,
+                                  musicalGrid: musicalGrid, division: division)
+        }
         return true
     }
 
-    private func processSongDrop(_ files: [URL], on track: UUID, at seconds: Double?, snapTolerance: Double) async {
+    private func processSongDrop(_ files: [URL], on track: UUID, at seconds: Double?, snapTolerance: Double,
+                                 musicalGrid: TimelineMusicalGrid?, division: MusicalSnapDivision) async {
         defer { busy = nil }
         let startsEmpty = session.tracks.allSatisfy { $0.clips.isEmpty }
         var nextPosition = startsEmpty ? 0 : seconds
@@ -729,8 +1028,16 @@ final class SessionModel: ObservableObject {
             do {
                 let known = session.sources.first { canonicalAudioURL(URL(fileURLWithPath: $0.path)) == url }
                 let (loaded, source) = try await loadWholeSong(url, known: known)
-                let (whole, laneIndex) = try placeWholeSong(source, audio: loaded, on: track, at: nextPosition,
-                    snap: successful == 0 && !startsEmpty, isNewSource: known == nil, snapTolerance: snapTolerance)
+                let shouldSnap = successful == 0 && !startsEmpty
+                let position: Double?
+                if let musicalGrid, let nextPosition, shouldSnap {
+                    position = musicalGrid.clipPlacement(at: nextPosition, beatOffset: known?.firstBeat ?? 0,
+                                                         division: division).position
+                } else {
+                    position = nextPosition
+                }
+                let (whole, laneIndex) = try placeWholeSong(source, audio: loaded, on: track, at: position,
+                    snap: shouldSnap && musicalGrid == nil, isNewSource: known == nil, snapTolerance: snapTolerance)
                 nextPosition = whole.finish
                 successful += 1
                 busy = "正在分析 \(label) 的拍點與段落\(progress)"
@@ -863,13 +1170,16 @@ final class SessionModel: ObservableObject {
             if index > 0 {
                 part.id = UUID()
                 part.fadeIn = 0
+                part.fadeInBend = nil
                 part.transition = 0
                 part.manualCrossfade = nil
                 part.crossfadeFrom = nil
                 part.crossfadeWidth = nil
+                part.crossfadeBend = nil
             }
             if index + 1 < sections.count {
                 part.fadeOut = 0
+                part.fadeOutBend = nil
                 part.outPreset = nil
                 part.outEffectEnabled = nil
                 part.outBeatDivision = nil
@@ -907,7 +1217,7 @@ final class SessionModel: ObservableObject {
         }
         if result.isEmpty { return [SourceSegment(title: "全曲", start: 0, end: duration)] }
         if duration - covered > 0.010 {
-            result.append(SourceSegment(title: "尾段", start: covered, end: duration))
+            result.append(SourceSegment(title: "段落", start: covered, end: duration))
         } else {
             result[result.count - 1].end = duration
         }
@@ -915,25 +1225,26 @@ final class SessionModel: ObservableObject {
     }
 
     func chooseSource() {
-        chooseSource(seedTimeline: true)
+        chooseSource(seedTimeline: seedsTimelineOnImport)
     }
 
     func chooseSource(seedTimeline: Bool) {
         guard busy == nil else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.audio]
+        panel.allowedContentTypes = [.audio] + UTType.auditionSessionTypes
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         importSources(panel.urls, seedTimeline: seedTimeline)
     }
 
     func importSource(_ url: URL) {
-        importSources([url])
+        importSources([url], seedTimeline: seedsTimelineOnImport)
     }
 
     func importSources(_ urls: [URL], seedTimeline: Bool = true) {
+        if handleAuditionSessionSelection(urls) { return }
         guard busy == nil || importQueue != nil else { return }
-        var queue = importQueue ?? ImportQueue(seedTimeline: seedTimeline)
+        var queue = importQueue ?? ImportQueue()
         let previousCount = queue.files.count
         let known = session.sources.reduce(into: [String: UUID]()) { result, source in
             let path = canonicalAudioURL(URL(fileURLWithPath: source.path)).path
@@ -946,7 +1257,7 @@ final class SessionModel: ObservableObject {
             if let id = known[file.path] {
                 existing = existing ?? id
             } else if queue.paths.insert(file.path).inserted {
-                queue.files.append(file)
+                queue.files.append((file, seedTimeline))
             }
         }
 
@@ -968,7 +1279,7 @@ final class SessionModel: ObservableObject {
     }
 
     private func importProgress(_ queue: ImportQueue) -> String {
-        let name = queue.files[queue.next].deletingPathExtension().lastPathComponent
+        let name = queue.files[queue.next].url.deletingPathExtension().lastPathComponent
         return "正在分析 \(name)（\(queue.next + 1)/\(queue.files.count)）"
     }
 
@@ -981,11 +1292,11 @@ final class SessionModel: ObservableObject {
         var singleSummary = ""
         var failures: [String] = []
         while let queue = importQueue, queue.next < queue.files.count {
-            let url = queue.files[queue.next]
+            let (url, seedTimeline) = queue.files[queue.next]
             busy = importProgress(queue)
             do {
                 let source: SourceMedia
-                if queue.seedTimeline, session.sources.isEmpty, session.tracks.allSatisfy({ $0.clips.isEmpty }),
+                if seedTimeline, session.sources.isEmpty, session.tracks.allSatisfy({ $0.clips.isEmpty }),
                    let firstTrack = session.tracks.first {
                     let name = url.deletingPathExtension().lastPathComponent
                     busy = "正在讀取 \(name)（\(queue.next + 1)/\(queue.files.count)）"
@@ -1028,7 +1339,7 @@ final class SessionModel: ObservableObject {
         let segments = analysis.sections.compactMap { part -> SourceSegment? in
             let start = max(part.start, 0)
             let end = min(part.end, loaded.duration)
-            guard end - start > 0.01 else { return nil }
+            guard end > start else { return nil }
             return SourceSegment(title: part.title, start: start, end: end)
         }
         let source = SourceMedia(path: url.path, duration: loaded.duration, bpm: analysis.bpm,
@@ -1111,6 +1422,7 @@ final class SessionModel: ObservableObject {
                     if let from = project.tracks[lane].clips[clip].crossfadeFrom, removed.contains(from) {
                         project.tracks[lane].clips[clip].crossfadeFrom = nil
                         project.tracks[lane].clips[clip].crossfadeWidth = nil
+                        project.tracks[lane].clips[clip].crossfadeBend = nil
                         project.tracks[lane].clips[clip].manualCrossfade = nil
                     }
                 }
@@ -1135,8 +1447,10 @@ final class SessionModel: ObservableObject {
             }
             let after = project.tracks[i]
             auditionChanged = before.muted != after.muted || before.solo != after.solo
-            if before.automatic != after.automatic || before.beatLocked != after.beatLocked || before.clips != after.clips {
-                project.tracks[i].reflow()
+            if after.automatic && (!before.automatic || before.beatLocked != after.beatLocked || before.clips != after.clips) {
+                let removed = Set(before.clips.map(\.id)).subtracting(after.clips.map(\.id))
+                project.tracks[i].reflow(startingAt: before.clips.lazy.map(\.position).min(),
+                                         keepingPositions: crossfadePositionAnchors(excluding: removed))
             }
         }
         if auditionChanged { resumeTimeline(at: resumeTime) }
@@ -1148,34 +1462,54 @@ final class SessionModel: ObservableObject {
         let affectsAudio = session.tracks[index].automatic
         change(label: enabled ? "啟用拍點鎖定" : "關閉拍點鎖定", affectsAudio: affectsAudio) { project in
             project.tracks[index].beatLocked = enabled
-            project.tracks[index].reflow()
+            if project.tracks[index].automatic {
+                project.tracks[index].reflow(keepingPositions: crossfadePositionAnchors())
+            }
         }
     }
 
-    func resizeCrossfade(on trackID: UUID, incoming clipID: UUID, seconds: Double) {
-        guard let window = crossfadePreview(on: trackID, incoming: clipID, seconds: seconds) else { return }
+    func resizeCrossfade(on trackID: UUID, incoming clipID: UUID, seconds: Double, bend: Double? = nil) {
+        guard let window = crossfadePreview(on: trackID, incoming: clipID, seconds: seconds, bend: bend) else { return }
         applyCrossfade(window)
     }
 
-    func crossfadePreview(on trackID: UUID, incoming clipID: UUID, seconds: Double) -> CrossfadeWindow? {
+    func crossfadePreview(on trackID: UUID, incoming clipID: UUID, seconds: Double,
+                          bend: Double? = nil) -> CrossfadeWindow? {
         guard let track = session.tracks.first(where: { $0.id == trackID }),
               let index = track.clips.firstIndex(where: { $0.id == clipID }) else { return nil }
         let locations = timelinePlacements()
         if let fixed = fixedCrossfade(for: track.clips[index], in: track.id, locations: locations),
            let left = locations[fixed.outgoingClipID], let right = locations[clipID] {
-            return fadeWindow(for: CrossfadePair(outgoing: left, incoming: right), width: seconds, fixed: true)
+            return fadeWindow(for: CrossfadePair(outgoing: left, incoming: right),
+                              width: seconds, fixed: true, bend: bend)
         }
-        return adjacentCrossfadePair(in: track, before: index).flatMap { fadeWindow(for: $0, width: seconds, fixed: true) }
+        return adjacentCrossfadePair(in: track, before: index).flatMap { fadeWindow(for: $0, width: seconds, fixed: true, bend: bend) }
     }
 
     func crossfadeWindows(in track: TrackLane) -> [CrossfadeWindow] {
-        let locations = timelinePlacements()
+        crossfadeWindows(in: track, locations: timelinePlacements())
+    }
+
+    private func crossfadeWindows(in track: TrackLane, locations: [UUID: TimelineClipPlacement]) -> [CrossfadeWindow] {
         return track.clips.indices.compactMap { index in
             if let fixed = fixedCrossfade(for: track.clips[index], in: track.id, locations: locations) {
                 return fixed.duration > 0.000_001 ? fixed : nil
             }
             return defaultCrossfadePair(in: track, before: index)?.window(width: nil, fixed: false)
         }
+    }
+
+    private func crossfadePositionAnchors(excluding removed: Set<UUID> = []) -> Set<UUID> {
+        let locations = timelinePlacements()
+        var anchors: Set<UUID> = []
+        for track in session.tracks {
+            for window in crossfadeWindows(in: track, locations: locations)
+                where !removed.contains(window.outgoingClipID) && !removed.contains(window.incomingClipID) {
+                anchors.insert(window.outgoingClipID)
+                anchors.insert(window.incomingClipID)
+            }
+        }
+        return anchors
     }
 
     func crossfadeSelection(seconds: Double) {
@@ -1214,17 +1548,21 @@ final class SessionModel: ObservableObject {
               let index = session.tracks[lane].clips.firstIndex(where: { $0.id == window.incomingClipID }) else { return }
         let before = session.tracks[lane].clips[index]
         if before.crossfadeFrom == window.outgoingClipID, let width = before.crossfadeWidth,
-           abs(width - window.duration) < 0.000_001 { return }
+           abs(width - window.duration) < 0.000_001,
+           FadeCurve.clampedBend(before.crossfadeBend ?? 0) == window.bend { return }
+        let resumeTime = playing && !previewingSource ? player?.currentTime : nil
         change(label: "調整交叉淡化") { project in
             project.tracks[lane].clips[index].crossfadeFrom = window.outgoingClipID
             project.tracks[lane].clips[index].crossfadeWidth = window.duration
+            project.tracks[lane].clips[index].crossfadeBend = window.bend == 0 ? nil : window.bend
         }
         status = "已調整交叉淡化為 \(Int((window.duration * 1_000).rounded())) 毫秒"
+        resumeTimeline(at: resumeTime)
     }
 
-    private func timelinePlacements() -> [UUID: TimelineClipPlacement] {
+    private func timelinePlacements(_ tracks: [TrackLane]? = nil) -> [UUID: TimelineClipPlacement] {
         var locations: [UUID: TimelineClipPlacement] = [:]
-        for track in session.tracks {
+        for track in tracks ?? session.tracks {
             for clip in track.clips { locations[clip.id] = TimelineClipPlacement(trackID: track.id, clip: clip) }
         }
         return locations
@@ -1257,10 +1595,14 @@ final class SessionModel: ObservableObject {
                              incoming: TimelineClipPlacement(trackID: track.id, clip: track.clips[index]))
     }
 
-    private func fadeWindow(for pair: CrossfadePair, width: Double?, fixed: Bool) -> CrossfadeWindow? {
+    private func fadeWindow(for pair: CrossfadePair, width: Double?, fixed: Bool,
+                            bend: Double? = nil) -> CrossfadeWindow? {
         let outgoingID = pair.outgoing.clip.source
         let sourceEnd = media(outgoingID).map { source in min(source.duration, audio[outgoingID]?.duration ?? source.duration) }
-        return pair.window(width: width, fixed: fixed, outgoingSourceEnd: sourceEnd)
+        let incoming = pair.incoming.clip
+        let storedBend = incoming.crossfadeFrom == pair.outgoing.id ? incoming.crossfadeBend : nil
+        return pair.window(width: width, fixed: fixed, bend: FadeCurve.clampedBend(bend ?? storedBend ?? 0),
+                           outgoingSourceEnd: sourceEnd)
     }
 
     private func fixedCrossfade(for clip: TimelineClip, in track: UUID,
@@ -1476,7 +1818,7 @@ final class SessionModel: ObservableObject {
         if seconds != nil { lane.automatic = false }
         if lane.automatic {
             lane.clips.append(clip)
-            lane.reflow()
+            lane.reflow(keepingPositions: crossfadePositionAnchors())
         } else {
             if snap, let seconds {
                 let placement = snapped(seconds, for: item, lane: lane, tolerance: snapTolerance)
@@ -1706,6 +2048,7 @@ final class SessionModel: ObservableObject {
                   clip.preservePitch == first.preservePitch, clip.gainDB == first.gainDB,
                   clip.sharesGainEnvelope(with: first),
                   clip.sharesPanEnvelope(with: first),
+                  clip.continuousFXSettings == first.continuousFXSettings,
                   clip.clipGroup == first.clipGroup, clip.muted == first.muted,
                   clip.stemSelection == first.stemSelection, clip.crossfadeFrom == nil,
                   clip.crossfadeWidth == nil, clip.manualCrossfade != true else { return nil }
@@ -1725,6 +2068,7 @@ final class SessionModel: ObservableObject {
         whole.start = 0
         whole.end = source.duration
         whole.fadeOut = last.fadeOut
+        whole.fadeOutBend = last.fadeOutBend
         whole.outPreset = last.outPreset
         whole.outEffectEnabled = last.outEffectEnabled
         whole.outBeatDivision = last.outBeatDivision
@@ -1738,7 +2082,12 @@ final class SessionModel: ObservableObject {
 
     private func recutClips(_ clips: [TimelineClip], match sections: [SourceSegment]) -> Bool {
         clips.count == sections.count && zip(clips, sections).allSatisfy { clip, section in
-            AnalyzedClipRange(section).matches(clip)
+            let range = AnalyzedClipRange(section)
+            if range.matches(clip) { return true }
+            guard clip.title == "尾段", section.title == "段落" else { return false }
+            var legacy = clip
+            legacy.title = section.title
+            return range.matches(legacy)
         }
     }
 
@@ -1977,7 +2326,7 @@ final class SessionModel: ObservableObject {
     }
 
     private var currentTimelineTime: Double {
-        playing && !previewingSource ? player?.currentTime ?? playhead : playhead
+        playhead
     }
 
     private func insertingMarker(at time: Double, into current: [SessionMarker]) -> [SessionMarker]? {
@@ -2033,7 +2382,10 @@ final class SessionModel: ObservableObject {
                 var clip = item.clip
                 clip.id = copiedIDs[item.clip.id] ?? UUID()
                 clip.crossfadeFrom = clip.crossfadeFrom.flatMap { copiedIDs[$0] }
-                if clip.crossfadeFrom == nil { clip.crossfadeWidth = nil }
+                if clip.crossfadeFrom == nil {
+                    clip.crossfadeWidth = nil
+                    clip.crossfadeBend = nil
+                }
                 clip.position += shift
                 if let group = clip.splitGroup {
                     let copy = splitGroups[group] ?? UUID()
@@ -2077,6 +2429,7 @@ final class SessionModel: ObservableObject {
               rate?.isFinite != false else { return }
         let ids = selectedClipIDs
         change(label: "調整選取片段速度與音高") { project in
+            let anchors = rate == nil ? [] : crossfadePositionAnchors()
             for lane in project.tracks.indices {
                 var changesLength = false
                 for index in project.tracks[lane].clips.indices where ids.contains(project.tracks[lane].clips[index].id) {
@@ -2089,7 +2442,7 @@ final class SessionModel: ObservableObject {
                     clip.fadeOut = min(clip.fadeOut, clip.duration)
                     project.tracks[lane].clips[index] = clip
                 }
-                if changesLength { project.tracks[lane].reflow() }
+                if changesLength { project.tracks[lane].reflow(keepingPositions: anchors) }
             }
         }
     }
@@ -2107,6 +2460,31 @@ final class SessionModel: ObservableObject {
         guard abs(clip.rate - rate) > 0.000_001 else { return }
         let resumeTime = playing && !previewingSource ? player?.currentTime : nil
         editClip(id, label: "調整片段 BPM") { $0.rate = rate }
+        resumeTimeline(at: resumeTime)
+    }
+
+    func setClipContinuousFX(_ settings: ClipContinuousSettings, on clipID: UUID) {
+        guard busy == nil,
+              let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clipID }) }),
+              let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clipID }) else { return }
+        let before = session.tracks[lane].clips[index]
+        let updated = settings.normalized
+        guard before.continuousFXSettings != updated else { return }
+        let source = media(before.source)
+        var after = before.inheritingStems(from: source)
+        let wasAudible = after.hasAudibleContinuousEffect
+        after.continuousFX = updated
+        if after.hasAudibleContinuousEffect, updated.route != nil,
+           !availableStems(after.requiredStemParts, for: after.source) {
+            prepareStemAssets(forSource: after.source, recordPreparation: false) { [weak self] in
+                self?.setClipContinuousFX(updated, on: clipID)
+            }
+            return
+        }
+        let affectsAudio = wasAudible || after.hasAudibleContinuousEffect
+        let resumeTime = affectsAudio && playing && !previewingSource ? player?.currentTime : nil
+        let stored = updated == ClipContinuousSettings() ? nil : updated
+        change(label: "調整片段持續效果", affectsAudio: affectsAudio) { $0.tracks[lane].clips[index].continuousFX = stored }
         resumeTimeline(at: resumeTime)
     }
 
@@ -2150,13 +2528,16 @@ final class SessionModel: ObservableObject {
         let before = session.tracks[lane].clips[index]
         var updated = before
         edit(&updated)
-        let affectsAudio = before != updated && (before.hasAudibleOutEffect || updated.hasAudibleOutEffect)
+        let source = media(before.source)
+        let resolvedUpdated = updated.inheritingStems(from: source)
+        let affectsAudio = before != updated
+            && (before.inheritingStems(from: source).hasAudibleOutEffect || resolvedUpdated.hasAudibleOutEffect)
         let resumeTime = affectsAudio && playing && !previewingSource ? player?.currentTime : nil
         if before != updated {
             change(label: label, affectsAudio: affectsAudio) { $0.tracks[lane].clips[index] = updated }
         }
         let revision = transportRevision
-        if updated.outEffectRoute != nil, updated.hasAudibleOutEffect,
+        if resolvedUpdated.outEffectRoute != nil, resolvedUpdated.hasAudibleOutEffect,
            prepareRequiredStems(for: clipID, onReady: { [weak self] in
                guard let self, self.transportRevision == revision else { return }
                self.resumeTimeline(at: resumeTime)
@@ -2279,6 +2660,16 @@ final class SessionModel: ObservableObject {
         let resumeTime = playing && !previewingSource ? player?.currentTime : nil
         change(label: label) { $0.tracks[lane].clips[index] = updated }
         resumeTimeline(at: resumeTime)
+    }
+
+    private func clipContinuousEffect(_ clip: TimelineClip, for part: ClipAudioPart) -> ClipContinuousEffect? {
+        guard clip.hasAudibleContinuousEffect else { return nil }
+        let settings = clip.continuousFXSettings
+        if let route = settings.route {
+            guard let stem = part.stem, route.contains(stem) else { return nil }
+        }
+        let beatLength = effectiveBPM(for: clip).map { 60 / $0 } ?? 0.5
+        return ClipContinuousEffect(settings: settings, beatLength: beatLength)
     }
 
     private func clipOutEffect(_ clip: TimelineClip, cutoff: Double) -> ClipOutEffect? {
@@ -2413,6 +2804,28 @@ final class SessionModel: ObservableObject {
         }
     }
 
+    func adjustClipFade(_ id: UUID, leading: Bool, seconds: Double, bend: Double) {
+        guard busy == nil, seconds.isFinite, bend.isFinite,
+              let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == id }) }),
+              let index = session.tracks[lane].clips.firstIndex(where: { $0.id == id }) else { return }
+        let original = session.tracks[lane].clips[index]
+        let duration = min(original.duration, max(0, seconds))
+        let clamped = FadeCurve.clampedBend(bend)
+        let storedBend: Double? = clamped == 0 ? nil : clamped
+        var clip = original
+        if leading {
+            clip.fadeIn = duration
+            clip.fadeInBend = storedBend
+        } else {
+            clip.fadeOut = duration
+            clip.fadeOutBend = storedBend
+        }
+        guard clip != original else { return }
+        let resumeTime = playing && !previewingSource ? player?.currentTime : nil
+        change(label: leading ? "調整淡入" : "調整淡出") { $0.tracks[lane].clips[index] = clip }
+        resumeTimeline(at: resumeTime)
+    }
+
     func editClip(_ id: UUID, label: String = "調整片段與淡化", _ edit: (inout TimelineClip) -> Void) {
         change(label: label) { project in
             for lane in project.tracks.indices {
@@ -2436,8 +2849,9 @@ final class SessionModel: ObservableObject {
                     || before.transition != clip.transition || before.manualCrossfade != clip.manualCrossfade {
                     if !project.tracks[lane].automatic {
                         project.tracks[lane].clips.sort { $0.position < $1.position }
+                    } else {
+                        project.tracks[lane].reflow(keepingPositions: crossfadePositionAnchors())
                     }
-                    project.tracks[lane].reflow()
                 }
                 return
             }
@@ -2474,14 +2888,19 @@ final class SessionModel: ObservableObject {
                 project.tracks[lane].automatic = false
                 project.tracks[lane].clips.sort { $0.position < $1.position }
             } else {
-                project.tracks[lane].reflow()
+                project.tracks[lane].reflow(keepingPositions: crossfadePositionAnchors())
             }
         }
     }
 
-    func snappedTrimTime(_ id: UUID, leading: Bool, sourceTime: Double, snapTolerance: Double = 0.080) -> Double? {
+    func snappedTrimTime(_ id: UUID, leading: Bool, sourceTime: Double, snapTolerance: Double = 0.080,
+                         musicalGrid: TimelineMusicalGrid? = nil, division: MusicalSnapDivision = .beat) -> Double? {
         guard sourceTime.isFinite, let clip = timelineClip(id),
               let bounds = trimBounds(for: clip, leading: leading, fixed: true) else { return nil }
+        if let musicalGrid {
+            return musicalGrid.sourceTime(sourceTime, clipStart: clip.start, clipPosition: clip.position,
+                                          rate: clip.rate, division: division, within: bounds)
+        }
         let clamped = min(bounds.upperBound, max(bounds.lowerBound, sourceTime))
         guard beatSnap, let source = media(clip.source), let bpm = source.bpm,
               bpm.isFinite, bpm > 0, source.firstBeat.isFinite else { return clamped }
@@ -2514,13 +2933,13 @@ final class SessionModel: ObservableObject {
               let grid = beatGrid(for: clip) else { return [] }
         var slices: [EightCountSlice] = []
         var start = clip.start
-        let tolerance = 0.070
+        let precision = 0.000_001
         for index in 1...512 {
             let boundary = grid.first + Double(index * 8) * grid.interval
             guard boundary.isFinite, boundary > start else { return [] }
-            if boundary >= clip.end - tolerance {
+            if boundary >= clip.end - precision {
                 slices.append(EightCountSlice(index: index, start: start, end: clip.end,
-                                              isPartial: boundary - clip.end > tolerance))
+                                              isPartial: boundary - clip.end > precision))
                 return slices
             }
             slices.append(EightCountSlice(index: index, start: start, end: boundary, isPartial: false))
@@ -2529,12 +2948,29 @@ final class SessionModel: ObservableObject {
         return []
     }
 
+    func eightCountRemainderBoundary(for clip: TimelineClip, slices: [EightCountSlice]) -> Double? {
+        guard slices.count > 1, let last = slices.last, last.isPartial else { return nil }
+        let sampleRate = audio[clip.source]?.sampleRate ?? 48_000
+        let boundary = (last.start * sampleRate).rounded()
+        guard boundary > (clip.start * sampleRate).rounded(), boundary < (clip.end * sampleRate).rounded() else {
+            return nil
+        }
+        return last.start
+    }
+
+    func splitEightCountRemainder() {
+        guard let clip = selectedClip,
+              let boundary = eightCountRemainderBoundary(for: clip, slices: eightCountSlices(for: clip)) else { return }
+        split(clip, at: boundary, minimumSourceLength: 0.000_001, rightTitle: "段落")
+    }
+
     func keepEightCounts(_ indexes: Set<Int>) {
         guard busy == nil, let clip = selectedClip, !indexes.isEmpty,
               let laneIndex = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clip.id }) }),
               let clipIndex = session.tracks[laneIndex].clips.firstIndex(where: { $0.id == clip.id }) else { return }
         let slices = eightCountSlices(for: clip)
-        guard indexes.count < slices.count, indexes.isSubset(of: Set(slices.map(\.index))) else { return }
+        let fullSlices = slices.filter { !$0.isPartial }
+        guard indexes.count < slices.count, indexes.isSubset(of: Set(fullSlices.map(\.index))) else { return }
         let lane = session.tracks[laneIndex]
 
         var runs: [Range<Double>] = []
@@ -2562,6 +2998,8 @@ final class SessionModel: ObservableObject {
             let keepsEnd = part.end == clip.end
             part.fadeIn = keepsStart ? min(clip.fadeIn, part.duration) : 0
             part.fadeOut = keepsEnd ? min(clip.fadeOut, part.duration) : 0
+            if !keepsStart { part.fadeInBend = nil }
+            if !keepsEnd { part.fadeOutBend = nil }
             if !keepsStart && !keepsEnd { part.splitGroup = nil }
 
             if let previous = replacements.last {
@@ -2572,6 +3010,7 @@ final class SessionModel: ObservableObject {
                 part.manualCrossfade = nil
                 part.crossfadeFrom = overlap > 0 ? previous.id : nil
                 part.crossfadeWidth = nil
+                part.crossfadeBend = nil
                 part.fadeIn = overlap > 0 ? overlap : min(0.004, part.duration / 3)
                 replacements[replacements.count - 1].fadeOut = overlap > 0 ? overlap : min(0.004, previous.duration / 3)
             } else if !keepsStart, clipIndex > 0 {
@@ -2595,8 +3034,11 @@ final class SessionModel: ObservableObject {
         change(label: "保留八拍區間") { project in
             var track = project.tracks[laneIndex]
             track.clips.replaceSubrange(clipIndex...clipIndex, with: replacements)
-            if !track.automatic { track.clips.sort { $0.position < $1.position } }
-            track.reflow()
+            if track.automatic {
+                track.reflow(keepingPositions: crossfadePositionAnchors())
+            } else {
+                track.clips.sort { $0.position < $1.position }
+            }
             project.tracks[laneIndex] = track
             assignSelection(selection, primary: clip.id, track: track.id)
         }
@@ -2620,10 +3062,16 @@ final class SessionModel: ObservableObject {
         split(clip, at: boundary)
     }
 
-    func splitAtPlayhead() {
-        guard playhead.isFinite,
-              let clip = selectedClip ?? selectedTrack?.clips.last(where: { $0.position < playhead && playhead < $0.finish }) else { return }
-        split(clip, at: clip.start + (playhead - clip.position) * clip.rate)
+    func splitAtPlayhead() { splitAtPlayhead(musicalGrid: nil, division: .beat) }
+
+    func splitAtPlayhead(musicalGrid: TimelineMusicalGrid?, division: MusicalSnapDivision) {
+        let position = playhead
+        guard position.isFinite,
+              let clip = selectedClip ?? selectedTrack?.clips.last(where: { $0.position < position && position < $0.finish })
+        else { return }
+        let time = musicalGrid?.splitTime(position, in: clip, division: division) ?? position
+        if time != position { seek(time) }
+        split(clip, at: clip.start + (time - clip.position) * clip.rate)
     }
 
     private func beatBoundary(for clip: TimelineClip, after beats: Int) -> Double? {
@@ -2644,9 +3092,10 @@ final class SessionModel: ObservableObject {
         return (source.firstBeat + phase * interval, interval)
     }
 
-    private func split(_ clip: TimelineClip, at sourceTime: Double) {
+    private func split(_ clip: TimelineClip, at sourceTime: Double, minimumSourceLength: Double = 0.020,
+                       rightTitle: String? = nil) {
         guard busy == nil, sourceTime.isFinite else { return }
-        guard sourceTime - clip.start >= 0.020, clip.end - sourceTime >= 0.020 else {
+        guard sourceTime - clip.start >= minimumSourceLength, clip.end - sourceTime >= minimumSourceLength else {
             status = "切點需要落在片段內"
             return
         }
@@ -2654,6 +3103,7 @@ final class SessionModel: ObservableObject {
         var left = clip
         left.end = sourceTime
         left.fadeOut = 0
+        left.fadeOutBend = nil
         left.outPreset = nil
         left.outEffectEnabled = nil
         left.outBeatDivision = nil
@@ -2662,12 +3112,15 @@ final class SessionModel: ObservableObject {
         left.splitGroup = group
         var right = clip
         right.id = UUID()
+        if let rightTitle { right.title = rightTitle }
         right.start = sourceTime
         right.position = left.finish
         right.fadeIn = 0
+        right.fadeInBend = nil
         right.transition = 0
         right.crossfadeFrom = nil
         right.crossfadeWidth = nil
+        right.crossfadeBend = nil
         right.splitGroup = group
         guard let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clip.id }) }),
               let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clip.id }) else { return }
@@ -2709,24 +3162,24 @@ final class SessionModel: ObservableObject {
         guard busy == nil, !selectedClipIDs.isEmpty else { return }
         let ids = expandClipGroups(selectedClipIDs)
         change(label: label) { project in
+            let anchors = crossfadePositionAnchors(excluding: ids)
             for i in project.tracks.indices {
                 guard project.tracks[i].clips.contains(where: { ids.contains($0.id) }) else { continue }
                 project.tracks[i].clips.removeAll { ids.contains($0.id) }
-                project.tracks[i].reflow()
+                project.tracks[i].reflow(keepingPositions: anchors)
             }
         }
         assignSelection([], primary: nil, track: trackID)
     }
 
     private func remember(_ label: String, project: MusicSession, affectsAudio: Bool = true) {
-        redoHistory.removeAll()
-        history.append(historySnapshot(label, project: project, affectsAudio: affectsAudio))
+        if !redoHistory.isEmpty { redoHistory.removeAll() }
+        history.append(HistoryEntry(affectsAudio: affectsAudio, label: label, snapshot: historySnapshot(project)))
         if history.count > 50 { history.removeFirst() }
     }
 
-    private func historySnapshot(_ label: String, project: MusicSession, affectsAudio: Bool) -> HistoryEntry {
-        HistoryEntry(project: project, affectsAudio: affectsAudio, label: label,
-                     selection: selectedClipIDs, primary: clipID, track: trackID, source: sourceID)
+    private func historySnapshot(_ project: MusicSession) -> HistorySnapshot {
+        HistorySnapshot(project: project, selection: selectedClipIDs, primary: clipID, track: trackID, source: sourceID)
     }
 
     private func change(label: String, affectsAudio: Bool = true, _ edit: (inout MusicSession) -> Void) {
@@ -2739,74 +3192,189 @@ final class SessionModel: ObservableObject {
     }
 
     func undo() {
-        guard busy == nil, let restored = history.popLast() else { return }
-        redoHistory.append(historySnapshot(restored.label, project: session, affectsAudio: restored.affectsAudio))
-        restoreHistory(restored)
-        status = "已復原「\(restored.label)」"
+        guard let label = history.last?.label, moveHistory(to: history.count - 1) else { return }
+        status = "已復原「\(label)」"
     }
 
     func redo() {
-        guard busy == nil, let restored = redoHistory.popLast() else { return }
-        history.append(historySnapshot(restored.label, project: session, affectsAudio: restored.affectsAudio))
-        if history.count > 50 { history.removeFirst() }
-        restoreHistory(restored)
-        status = "已重做「\(restored.label)」"
+        guard let label = redoHistory.last?.label, moveHistory(to: history.count + 1) else { return }
+        status = "已重做「\(label)」"
     }
 
-    private func restoreHistory(_ restored: HistoryEntry) {
+    func jumpToHistory(_ id: SessionHistoryRow.ID) {
+        let rows = historyRows
+        guard let index = rows.firstIndex(where: { $0.id == id }), moveHistory(to: index) else { return }
+        status = AppText.format("已跳到剪輯紀錄「%@」", AppText.label(rows[index].label))
+    }
+
+    private func moveHistory(to index: Int) -> Bool {
+        guard busy == nil, index != history.count, (0...(history.count + redoHistory.count)).contains(index) else { return false }
+        var past = history
+        var future = redoHistory
+        var restored = historySnapshot(session)
+        var affectsAudio = false
+
+        // A row represents the result of its edit. On each stack the operation
+        // keeps its identity while its snapshot changes to the other side of that edit.
+        while past.count > index {
+            var edit = past.removeLast()
+            swap(&edit.snapshot, &restored)
+            affectsAudio = affectsAudio || edit.affectsAudio
+            future.append(edit)
+        }
+        while past.count < index {
+            var edit = future.removeLast()
+            swap(&edit.snapshot, &restored)
+            affectsAudio = affectsAudio || edit.affectsAudio
+            past.append(edit)
+        }
+
+        history = past
+        redoHistory = future
+        restoreHistory(restored, affectsAudio: affectsAudio)
+        return true
+    }
+
+    private func restoreHistory(_ restored: HistorySnapshot, affectsAudio: Bool) {
+        let auditionIDs = Set([inheritedStemPreviewSourceID, sourceAuditionCache?.sourceID].compactMap { $0 })
+        for id in auditionIDs {
+            let before = media(id)
+            let after = restored.project.sources.first { $0.id == id }
+            if before?.wholeSongStemParts != after?.wholeSongStemParts || before?.stemPaths != after?.stemPaths {
+                discardSourceStemAudition(for: id)
+            }
+        }
         session = restored.project
+        if session.mastering?.isActive != true { masteringAuditionBypassed = false }
         sourceID = session.sources.first(where: { $0.id == restored.source })?.id ?? session.sources.first?.id
         let knownIDs = Set(session.tracks.flatMap(\.clips).map(\.id))
         let selection = restored.selection.intersection(knownIDs)
         let track = session.tracks.first(where: { $0.id == restored.track })?.id ?? session.tracks.first?.id
         let primary = restored.primary.flatMap { selection.contains($0) ? $0 : nil }
         assignSelection(selection, primary: primary, track: track)
-        markChanged(affectsAudio: restored.affectsAudio, discardRedo: false)
+        markChanged(affectsAudio: affectsAudio, discardRedo: false)
     }
 
     private func markChanged(affectsAudio: Bool = true, discardRedo: Bool = true) {
+        changeNumber &+= 1
+        // An arrangement preview is a fixed render, so any project change makes it stale.
+        if arrangementAuditionActive { stop() }
+        arrangementPreview = nil
         if discardRedo, !redoHistory.isEmpty { redoHistory.removeAll() }
         pruneAudioCaches()
-        dirty = true
+        if !dirty { dirty = true }
         guard affectsAudio else { return }
-        cacheMatchesSession = false
+        masteringSuggestion = nil
+        invalidateTimelineCache()
         if !previewingSource { stopPlayer() }
     }
 
     private func pruneAudioCaches() {
-        let projects = [session] + history.map(\.project) + redoHistory.map(\.project)
-        let media = projects.flatMap(\.sources)
-        let sources = Set(media.map(\.id))
-        if !audio.keys.allSatisfy(sources.contains) { audio = audio.filter { sources.contains($0.key) } }
-        if !stemAudio.isEmpty {
-            let paths = Set(media.flatMap { $0.stemPaths.map { Array($0.values) } ?? [] })
-            if !stemAudio.keys.allSatisfy(paths.contains) { stemAudio = stemAudio.filter { paths.contains($0.key) } }
+        var unusedAudio = Set(audio.keys)
+        var unusedStems = Set(stemAudio.keys)
+
+        func retainAssets(in sources: [SourceMedia]) {
+            for source in sources {
+                if unusedAudio.isEmpty, unusedStems.isEmpty { return }
+                unusedAudio.remove(source.id)
+                if !unusedStems.isEmpty, let paths = source.stemPaths {
+                    unusedStems.subtract(paths.values)
+                }
+            }
         }
+
+        // Most edits keep all cached audio in the current project. Consult undo
+        // and redo only for assets that might otherwise be released.
+        retainAssets(in: session.sources)
+        guard !unusedAudio.isEmpty || !unusedStems.isEmpty else { return }
+        for entries in [history, redoHistory] {
+            for entry in entries {
+                retainAssets(in: entry.project.sources)
+                if unusedAudio.isEmpty, unusedStems.isEmpty { return }
+            }
+        }
+        for id in unusedAudio { audio.removeValue(forKey: id) }
+        for path in unusedStems { stemAudio.removeValue(forKey: path) }
     }
 
     var projectDirectory: URL? { file.flatMap(SessionPackage.projectDirectory(containing:)) }
+
+    private var automaticBackupDirectory: URL? {
+        guard let path = UserDefaults.standard.string(forKey: "beatblocks.autoBackupPath"), path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    func autoBackup() async {
+        let retention = UserDefaults.standard.object(forKey: "beatblocks.autoBackupCount") as? Int ?? 10
+        let stamp = BackupStamp(change: changeNumber, retention: retention, customDirectory: automaticBackupDirectory)
+        guard dirty, !backupWriteInProgress, lastBackup != stamp else { return }
+        let project = session
+        let document = file
+        let id = recoveryID
+        backupWriteInProgress = true
+        defer { backupWriteInProgress = false }
+        do {
+            _ = try await Task.detached(priority: .utility) {
+                try SessionPackage.autoBackup(project, document: document, recoveryID: id,
+                                              retaining: stamp.retention, customDirectory: stamp.customDirectory)
+            }.value
+            if recoveryID == id { lastBackup = stamp }
+        } catch {
+            if recoveryID == id, dirty { status = AppText.label("自動備份失敗，請確認備份資料夾可寫入。") }
+        }
+    }
+
+    func openAutomaticBackup() {
+        guard busy == nil else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.beatBlocksSession]
+        panel.directoryURL = SessionPackage.autoBackupDirectory(for: file, customDirectory: automaticBackupDirectory)
+        guard panel.runModal() == .OK, let url = panel.url, confirmSwitch() else { return }
+        openSession(url)
+    }
+
+    func confirmClose() -> Bool { confirmSwitch() }
 
     func save(saveAs: Bool = false) {
         guard busy == nil else { return }
         let createsProject = saveAs || file == nil
         let destination: URL
+        let mediaStorage: SessionMediaStorage
         if createsProject {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.beatBlocksSession]
             panel.nameFieldStringValue = (file?.deletingPathExtension().lastPathComponent
-                                          ?? selectedSource?.label ?? "未命名") + ".beatblocks"
+                                          ?? importedAuditionSessionName ?? selectedSource?.label ?? "未命名") + ".beatblocks"
             panel.directoryURL = projectDirectory?.deletingLastPathComponent() ?? file?.deletingLastPathComponent()
+            let options = SessionMediaStorage.allCases
+            let defaultStorage = SessionMediaStorage.current
+            let title = AppText.label("這次儲存的音檔")
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: options.map { AppText.label($0.optionTitle) })
+            popup.selectItem(at: options.firstIndex(of: defaultStorage) ?? 0)
+            popup.setAccessibilityLabel(title)
+            let accessory = NSStackView(views: [NSTextField(labelWithString: title), popup])
+            accessory.orientation = .horizontal
+            accessory.alignment = .firstBaseline
+            accessory.spacing = 10
+            accessory.edgeInsets = NSEdgeInsets(top: 6, left: 4, bottom: 8, right: 4)
+            accessory.setFrameSize(accessory.fittingSize)
+            panel.accessoryView = accessory
             guard panel.runModal() == .OK, let url = panel.url else { return }
             destination = url
+            let index = popup.indexOfSelectedItem
+            mediaStorage = options.indices.contains(index) ? options[index] : defaultStorage
         } else if let file {
             destination = file
+            mediaStorage = SessionPackage.mediaStorage(for: file.resolvingSymlinksInPath().standardizedFileURL) ?? .current
         } else {
             return
         }
         guard canWrite(destination) else { return }
         do {
-            let saved = try createsProject ? SessionPackage.create(session, chosenDocument: destination)
-                                           : SessionPackage.update(session, document: destination)
+            let saved = try createsProject
+                ? SessionPackage.create(session, chosenDocument: destination, mediaStorage: mediaStorage)
+                : SessionPackage.update(session, document: destination, mediaStorage: mediaStorage)
             adoptSavedProject(saved)
             recordRecentSession(saved.document)
             dirty = false
@@ -2839,11 +3407,11 @@ final class SessionModel: ObservableObject {
     }
 
     func open() {
-        guard busy == nil, confirmSwitch() else { return }
+        guard busy == nil else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.beatBlocksSession]
+        panel.allowedContentTypes = [.beatBlocksSession] + UTType.auditionSessionTypes
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        openSession(url)
+        openFromFinder(url)
     }
 
     func openRecentSession(_ url: URL) {
@@ -2862,6 +3430,7 @@ final class SessionModel: ObservableObject {
     }
 
     func openSession(_ url: URL) {
+        if handleAuditionSessionSelection([url]) { return }
         guard busy == nil else { return }
         busy = "正在讀取 Session 與拍點資料"
         stop()
@@ -2876,8 +3445,11 @@ final class SessionModel: ObservableObject {
                     var sources: [UUID: SongAudio] = [:]
                     var stems: [String: SongAudio] = [:]
                     var missingStems: [String] = []
-                    var requiredParts: [UUID: Set<StemPart>] = [:]
-                    for clip in loaded.tracks.flatMap(\.clips) {
+                    let storedSources = Dictionary(loaded.sources.map { ($0.id, $0) },
+                                                   uniquingKeysWith: { first, _ in first })
+                    var requiredParts = storedSources.mapValues { $0.wholeSongStemParts ?? [] }
+                    for stored in loaded.tracks.flatMap(\.clips) {
+                        let clip = stored.inheritingStems(from: storedSources[stored.source])
                         let parts = clip.requiredStemParts
                         if !parts.isEmpty { requiredParts[clip.source, default: []].formUnion(parts) }
                     }
@@ -2889,12 +3461,14 @@ final class SessionModel: ObservableObject {
                         let sourceURL = URL(fileURLWithPath: source.path)
                         let decoded = try AudioIO.load(sourceURL)
                         sources[source.id] = decoded
-                        if let parts = requiredParts[source.id], !parts.isEmpty {
+                        var missing = false
+                        for part in requiredParts[source.id] ?? [] {
                             do {
-                                let cached = try Self.readStemAssets(source.stemPaths ?? [:], parts: parts, matching: decoded)
+                                let cached = try Self.readStemAssets(source.stemPaths ?? [:], parts: [part], matching: decoded)
                                 stems.merge(cached) { existing, _ in existing }
-                            } catch { missingStems.append(source.label) }
+                            } catch { missing = true }
                         }
+                        if missing { missingStems.append(source.label) }
                         if source.beatGridDiagnostics == nil, source.bpm != nil {
                             loaded.sources[index].beatGridDiagnostics = SongAnalyzer.analyze(
                                 decoded, cueTimes: AudioIO.cueTimes(sourceURL)
@@ -2904,22 +3478,31 @@ final class SessionModel: ObservableObject {
                     loaded.arrangement = loaded.arrangement?.keepingSamples(in: sources.mapValues(\.duration))
                     return (loaded, sources, stems, missingStems)
                 }.value
+                if let cache = sourceAuditionCache { try? FileManager.default.removeItem(at: cache.url) }
+                sourceAuditionCache = nil
                 session = loaded
+                masteringAuditionBypassed = false
+                masteringSuggestion = nil
                 audio = sources
                 stemAudio = stems
                 sourceID = session.sources.first?.id
                 assignSelection([], primary: nil, track: session.tracks.first?.id)
                 let isBackup = SessionPackage.isBackup(url)
                 file = isBackup ? nil : url
+                importedAuditionSessionName = nil
+                documentRevision += 1
+                recoveryID = UUID()
+                lastBackup = nil
                 recordRecentSession(url)
                 dirty = false
-                cacheMatchesSession = false
+                invalidateTimelineCache()
                 history.removeAll()
                 redoHistory.removeAll()
                 playhead = 0
                 status = isBackup ? "已開啟備份 \(url.lastPathComponent)" : "已開啟 \(url.lastPathComponent)"
                 if !missingStems.isEmpty {
-                    error = "「\(missingStems.prefix(3).joined(separator: "、"))」有分離音軌無法讀取。請按「分離四聲部」重新準備。若要改用原音播放，請還原原始音軌並將收尾效果聲部設回全曲。"
+                    error = AppText.format("「%@」有分離音軌無法讀取。請重新準備 Stem，或還原原音並將效果路由設回全曲。",
+                                           missingStems.prefix(3).joined(separator: "、"))
                 }
             } catch { self.error = error.localizedDescription }
         }
@@ -2927,6 +3510,7 @@ final class SessionModel: ObservableObject {
 
     func openFromFinder(_ url: URL) {
         guard url.isFileURL else { return }
+        if handleAuditionSessionSelection([url]) { return }
         if url.pathExtension.lowercased() == "beatblocks" {
             guard busy == nil, url != file, confirmSwitch() else { return }
             openSession(url)
@@ -2935,10 +3519,99 @@ final class SessionModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    func handleAuditionSessionSelection(_ urls: [URL]) -> Bool {
+        guard let project = urls.first(where: AuditionSessionImport.isDocument) else { return false }
+        guard busy == nil else { return true }
+        guard urls.count == 1 else {
+            error = AppText.label("一次只能轉換一個 Audition Session，請單獨開啟 .sesx 檔。")
+            return true
+        }
+        error = nil
+        busy = "正在檢查 Audition 專案"
+        Task {
+            do {
+                let plan = try await Task.detached(priority: .userInitiated) {
+                    try AuditionSessionImport.inspect(project)
+                }.value
+                busy = nil
+                guard confirmAuditionImport(project, plan: plan), let relinked = relinkAuditionMedia(plan, project: project),
+                      busy == nil else { return }
+                busy = "正在轉換 Audition 專案"
+                let converted = try await Task.detached(priority: .userInitiated) {
+                    try AuditionSessionImport.load(plan, relinked: relinked)
+                }.value
+                busy = nil
+                guard confirmSwitch() else { return }
+                adoptAuditionSession(converted, importedFrom: project)
+            } catch {
+                busy = nil
+                self.error = error.localizedDescription
+            }
+        }
+        return true
+    }
+
+    private func confirmAuditionImport(_ url: URL, plan: AuditionSessionImport.Plan) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = AppText.format("要轉換 Audition 專案「%@」嗎？", url.deletingPathExtension().lastPathComponent)
+        var explanation = [AppText.label("將以新 BeatBlocks 專案開啟。原有 .sesx 和音檔會保留。")]
+        if plan.media.contains(where: { $0.resolvedURL == nil }) {
+            explanation.append(AppText.label("有原始音檔需要重新連結。"))
+        }
+        if !plan.warnings.isEmpty {
+            explanation.append(AppText.label("轉換時需確認的項目") + "\n" + plan.warnings.map { "• \($0)" }.joined(separator: "\n"))
+        }
+        alert.informativeText = explanation.joined(separator: "\n\n")
+        alert.addButton(withTitle: AppText.label("轉檔匯入"))
+        alert.addButton(withTitle: AppText.label("取消"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func relinkAuditionMedia(_ plan: AuditionSessionImport.Plan, project: URL) -> [String: URL]? {
+        var resolved: [String: URL] = [:]
+        for media in plan.media where media.resolvedURL == nil {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.audio]
+            panel.title = AppText.label("連結 Audition 原始音檔")
+            panel.message = AppText.format("請選擇「%@」的原始音檔。", media.name)
+            panel.directoryURL = project.deletingLastPathComponent()
+            guard panel.runModal() == .OK, let url = panel.url else { return nil }
+            resolved[media.id] = url
+        }
+        return resolved
+    }
+
+    private func adoptAuditionSession(_ converted: AuditionSessionImport.Result, importedFrom url: URL) {
+        stop()
+        if let cache = sourceAuditionCache { try? FileManager.default.removeItem(at: cache.url) }
+        sourceAuditionCache = nil
+        session = converted.project
+        masteringAuditionBypassed = false
+        masteringSuggestion = nil
+        audio = converted.audio
+        stemAudio = [:]
+        history.removeAll()
+        redoHistory.removeAll()
+        sourceID = session.sources.first?.id
+        assignSelection([], primary: nil, track: session.tracks.first?.id)
+        file = nil
+        importedAuditionSessionName = url.deletingPathExtension().lastPathComponent
+        documentRevision += 1
+        recoveryID = UUID()
+        lastBackup = nil
+        dirty = true
+        invalidateTimelineCache()
+        playhead = 0
+        status = AppText.format("已轉換 Audition 專案「%@」，請儲存為 BeatBlocks Session。", url.deletingPathExtension().lastPathComponent)
+    }
+
     func newSession() {
         guard busy == nil, confirmSwitch() else { return }
         stop()
         session = MusicSession()
+        masteringAuditionBypassed = false
+        masteringSuggestion = nil
         audio = [:]
         stemAudio = [:]
         history = []
@@ -2946,8 +3619,12 @@ final class SessionModel: ObservableObject {
         sourceID = nil
         assignSelection([], primary: nil, track: session.tracks.first?.id)
         file = nil
+        importedAuditionSessionName = nil
+        documentRevision += 1
+        recoveryID = UUID()
+        lastBackup = nil
         dirty = false
-        cacheMatchesSession = false
+        invalidateTimelineCache()
         playhead = 0
         status = "匯入一首歌來開始"
     }
@@ -2955,10 +3632,11 @@ final class SessionModel: ObservableObject {
     private func confirmSwitch() -> Bool {
         guard dirty else { return true }
         let prompt = NSAlert()
-        prompt.messageText = "要儲存目前的 Session 嗎？"
-        prompt.addButton(withTitle: "儲存")
-        prompt.addButton(withTitle: "取消")
-        prompt.addButton(withTitle: "捨棄變更")
+        prompt.messageText = AppText.label("要儲存目前的 Session 嗎？")
+        if busy != nil { prompt.informativeText = AppText.label("目前有音訊作業正在執行。請等作業完成後儲存。") }
+        prompt.addButton(withTitle: AppText.label("儲存"))
+        prompt.addButton(withTitle: AppText.label("取消"))
+        prompt.addButton(withTitle: AppText.label("捨棄變更"))
         switch prompt.runModal() {
         case .alertFirstButtonReturn:
             save()
@@ -2983,14 +3661,19 @@ final class SessionModel: ObservableObject {
     }
 
     func mixInputs() throws -> [MixClip] {
+        try mixInputs(of: session)
+    }
+
+    /// Mix inputs of `project`, which must share the current session's sources (source lookups still read `session`).
+    private func mixInputs(of project: MusicSession) throws -> [MixClip] {
         var inputs: [MixClip] = []
-        let locations = timelinePlacements()
+        let locations = timelinePlacements(project.tracks)
         var fixedByIncoming: [UUID: CrossfadeWindow] = [:]
         var timelineFades: [UUID: [TimelineFade]] = [:]
         var fixedParticipants: Set<UUID> = []
         var preRollStarts: [UUID: Double] = [:]
         var postRollEnds: [UUID: Double] = [:]
-        for track in session.tracks {
+        for track in project.tracks {
             for clip in track.clips {
                 guard !clip.muted, let window = fixedCrossfade(for: clip, in: track.id, locations: locations),
                       locations[window.outgoingClipID]?.clip.muted == false else { continue }
@@ -2999,10 +3682,10 @@ final class SessionModel: ObservableObject {
                 fixedParticipants.insert(window.incomingClipID)
                 if window.duration > 0.000_001 {
                     timelineFades[window.outgoingClipID, default: []].append(
-                        TimelineFade(start: window.start, end: window.end, fadeIn: false)
+                        TimelineFade(start: window.start, end: window.end, fadeIn: false, bend: window.bend)
                     )
                     timelineFades[window.incomingClipID, default: []].append(
-                        TimelineFade(start: window.start, end: window.end, fadeIn: true)
+                        TimelineFade(start: window.start, end: window.end, fadeIn: true, bend: window.bend)
                     )
                     if window.usesSourceHandles {
                         let incoming = window.incomingClipID
@@ -3013,10 +3696,10 @@ final class SessionModel: ObservableObject {
                 }
             }
         }
-        let hasSolo = session.tracks.contains(where: \.solo)
-        for lane in session.tracks where !lane.muted && lane.volume > 0 && (!hasSolo || lane.solo) {
+        let hasSolo = project.tracks.contains(where: \.solo)
+        for lane in project.tracks where !lane.muted && lane.volume > 0 && (!hasSolo || lane.solo) {
             var audibleLane = lane
-            audibleLane.clips.removeAll(where: \.muted)
+            audibleLane.clips = lane.clips.filter { !$0.muted }.map { $0.inheritingStems(from: media($0.source)) }
             let track = playbackTrack(audibleLane, fixedParticipants: fixedParticipants)
             for index in track.clips.indices {
                 let clip = track.clips[index]
@@ -3040,22 +3723,29 @@ final class SessionModel: ObservableObject {
                 let sourceStart = preRoll > 0 ? max(0, clip.start - preRoll * clip.rate) : clip.start
                 let sourceEnd = postRoll > 0 ? min(source.duration, clip.end + postRoll * clip.rate) : clip.end
                 let renderPosition = preRoll > 0 ? max(0, clip.position - (clip.start - sourceStart) / clip.rate) : clip.position
-                for part in audibleParts {
-                    let end = part.stem == nil ? sourceEnd : min(sourceEnd, part.audio.duration)
+                let groups = groupClipAudio(audibleParts, combining: clip.hasAudibleContinuousEffect,
+                                            out: { clipOutEffect(clip, for: $0, cutoff: clip.finish) },
+                                            continuous: { clipContinuousEffect(clip, for: $0) })
+                for group in groups {
+                    let end = min(sourceEnd, group.audio.duration)
                     let render = RenderClip(start: sourceStart, end: end,
                         fadeIn: max(clip.fadeIn, leftOverlap, needsIn ? 0.004 : 0),
                         fadeOut: max(clip.fadeOut, rightOverlap, needsOut ? 0.004 : 0), crossfade: 0,
-                        rate: clip.rate, preservePitch: clip.preservePitch)
-                    inputs.append(MixClip(audio: part.audio, clip: render, position: renderPosition, gain: Float(track.volume * clip.gainLinear),
+                        rate: clip.rate, preservePitch: clip.preservePitch,
+                        fadeInBend: clip.fadeIn > 0 ? clip.fadeInBend ?? 0 : 0,
+                        fadeOutBend: clip.fadeOut > 0 ? clip.fadeOutBend ?? 0 : 0)
+                    inputs.append(MixClip(audio: group.audio, clip: render, position: renderPosition,
+                                          gain: Float(track.volume * clip.gainLinear),
                                           timelineFades: timelineFades[clip.id] ?? [],
-                                          outEffect: clipOutEffect(clip, for: part, cutoff: clip.finish),
+                                          outEffect: group.outEffect,
                                           trackID: track.id, djMixer: track.djMixer,
                                           gainPoints: clip.gainPoints ?? [],
-                                          pan: clip.pan, panPoints: clip.panPoints ?? []))
+                                          pan: clip.pan, panPoints: clip.panPoints ?? [],
+                                          continuousEffect: group.continuousEffect, additionalAudio: group.additionalAudio))
                 }
             }
         }
-        let duration = session.duration
+        let duration = project.duration
         guard duration > 0 else { throw SessionIssue(message: "目前沒有可播放的片段。") }
         let audibleEnd = inputs.map { $0.position + ($0.clip.end - $0.clip.start) / $0.clip.rate }.max() ?? 0
         if audibleEnd < duration - 0.000_001 {
@@ -3070,7 +3760,8 @@ final class SessionModel: ObservableObject {
     private func needsShortJoinFade(_ left: TimelineClip, _ right: TimelineClip) -> Bool {
         guard left.source == right.source, abs(left.end - right.start) < 0.002,
               left.rate == right.rate, left.preservePitch == right.preservePitch,
-              left.stemSelection == right.stemSelection else { return true }
+              left.stemSelection == right.stemSelection,
+              !left.hasAudibleContinuousEffect, !right.hasAudibleContinuousEffect else { return true }
         let outgoingGain = left.gainDB + ClipGainEnvelope(left.gainPoints ?? []).decibels(at: left.end)
         let incomingGain = right.gainDB + ClipGainEnvelope(right.gainPoints ?? []).decibels(at: right.start)
         let outgoingPan = ClipPanEnvelope(left.panPoints ?? [], basePan: left.pan).pan(at: left.end)
@@ -3103,6 +3794,11 @@ final class SessionModel: ObservableObject {
         if clip.outEffectRoute != nil, clip.hasAudibleOutEffect {
             return SessionIssue(message: "「\(title)」的收尾效果需要分離音軌。請按「分離四聲部」重新準備，或將收尾效果聲部設回全曲。")
         }
+        if clip.continuousFXSettings.route != nil, clip.hasAudibleContinuousEffect {
+            return SessionIssue(message: AppText.format(
+                "「%@」的持續效果路由需要 Stem。請重新準備 Stem，或將路由設回全曲。", title
+            ))
+        }
         return SessionIssue(message: "「\(title)」的部分分離音軌尚未就緒。請按「分離四聲部」重新準備，或還原原始音軌。")
     }
 
@@ -3118,6 +3814,7 @@ final class SessionModel: ObservableObject {
                    abs(result.clips[index].finish - clip.position) < 0.000_001 {
                     result.clips[index].end = clip.end
                     result.clips[index].fadeOut = clip.fadeOut
+                    result.clips[index].fadeOutBend = clip.fadeOutBend
                     continue
                 }
                 recent[group] = result.clips.count
@@ -3137,8 +3834,182 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    var trackEffectsForRender: [UUID: TrackEffect] {
-        Dictionary(session.tracks.compactMap { track in track.effect.map { (track.id, $0) } },
+    func setMastering(_ settings: MasteringSettings?) {
+        guard busy == nil, settings != session.mastering else { return }
+        let resumeTime = playing && !previewingSource ? player?.currentTime : nil
+        let updatePausedMonitor = masteringMonitoringEnabled && cacheMatchesSession && !previewingSource
+        change(label: "調整母帶效果") { $0.mastering = settings }
+        if settings?.isActive != true { masteringAuditionBypassed = false }
+        if let resumeTime { resumeTimeline(at: resumeTime) }
+        else if updatePausedMonitor { playTimeline(at: playhead, shouldPlay: false) }
+    }
+
+    func setMasterVolume(_ gain: Double) {
+        guard busy == nil, gain.isFinite else { return }
+        let value = MusicSession.normalizedMasterVolume(gain)
+        guard value != session.masterVolume else { return }
+        let resumeTime = timelinePlaying ? player?.currentTime : nil
+        let updatePausedMonitor = masteringMonitoringEnabled && cacheMatchesSession && !previewingSource
+        change(label: "調整主輸出音量") { $0.masterVolume = value }
+        if let resumeTime { resumeTimeline(at: resumeTime) }
+        else if updatePausedMonitor { playTimeline(at: playhead, shouldPlay: false) }
+    }
+
+    func setMasteringAuditionBypassed(_ value: Bool) {
+        guard busy == nil, masteringAuditionBypassed != value,
+              !value || session.mastering?.isActive == true else { return }
+        let resumeTime = playing && !previewingSource ? player?.currentTime : nil
+        let updatePausedMonitor = masteringMonitoringEnabled && cacheMatchesSession && !previewingSource
+        masteringAuditionBypassed = value
+        invalidateTimelineCache()
+        if let resumeTime { resumeTimeline(at: resumeTime) }
+        else if updatePausedMonitor { playTimeline(at: playhead, shouldPlay: false) }
+    }
+
+    func setMasteringMonitoring(_ enabled: Bool) {
+        masteringMonitoringEnabled = enabled
+        if enabled { primeMasteringMonitor() }
+        else { cancelMasteringMonitorPreparation() }
+    }
+
+    func analyzeMastering(options: MasteringAnalysisOptions = MasteringAnalysisOptions()) {
+        guard busy == nil else { return }
+        do {
+            let inputs = try mixInputs()
+            let effect = session.masterEffect
+            let trackEffects = trackEffectsForRender
+            let settings = session.mastering ?? MasteringSettings()
+            let masterVolume = session.masterVolume
+            let analysisStart = playhead
+            masteringSuggestion = nil
+            error = nil
+            busy = "正在分析主輸出"
+            Task {
+                defer { busy = nil }
+                do {
+                    let suggestion = try await Task.detached(priority: .userInitiated) {
+                        let audio = try await Self.readMasteringInput(inputs, effect: effect, trackEffects: trackEffects,
+                                                                      masterVolume: masterVolume)
+                        return options.suggestion(for: audio, at: analysisStart, current: settings)
+                    }.value
+                    masteringSuggestion = suggestion
+                    status = suggestion == nil ? "主輸出沒有可分析的聲音" : "已完成主輸出分析，可檢視並套用建議"
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+        } catch {
+            masteringSuggestion = nil
+            self.error = error.localizedDescription
+        }
+    }
+
+    func applyMasteringSuggestion() {
+        guard busy == nil, let suggestion = masteringSuggestion else { return }
+        masteringSuggestion = nil
+        setMastering(suggestion.settings)
+        status = "已套用主輸出分析建議"
+    }
+
+    func discardMasteringSuggestion() {
+        guard masteringSuggestion != nil else { return }
+        masteringSuggestion = nil
+        status = "已略過主輸出分析建議"
+    }
+
+    func analyzeSourceMastering(_ sourceID: UUID, at seconds: Double, settings: SourceAuditionSettings,
+                                 options: MasteringAnalysisOptions = MasteringAnalysisOptions()) {
+        guard busy == nil, self.sourceID == sourceID, seconds.isFinite,
+              (0.5...2).contains(settings.rate), (0...1.5).contains(settings.volume),
+              let source = media(sourceID), let song = audio[sourceID] else { return }
+        cancelSourceMasteringAnalysis()
+        error = nil
+
+        let request = UUID()
+        sourceMasteringAnalysisID = request
+        let required = requiredSourceAuditionStems(for: source, settings: settings)
+        if let required, !availableStems(required, for: sourceID) {
+            if source.wholeSongStemParts != nil {
+                cancelSourceMasteringAnalysis()
+                error = AppText.format("「%@」的整首歌曲 Stem 尚未就緒。請重新套用 Stem，或還原原音。", source.label)
+            } else {
+                prepareStemAssets(forSource: sourceID, recordPreparation: false) { [weak self] in
+                    guard let self, self.sourceMasteringAnalysisID == request, self.sourceID == sourceID else { return }
+                    self.analyzeSourceMastering(sourceID, at: seconds, settings: settings, options: options)
+                }
+            }
+            return
+        }
+        var inputSettings = settings
+        inputSettings.mastering = MasteringSettings()
+        let useOriginal = required == nil && sourceAuditionUsesOriginal(inputSettings)
+        let parts = required.map { cachedStemParts($0, source: source) } ?? [ClipAudioPart(stem: nil, audio: song)]
+        let mix = useOriginal ? nil : sourceAuditionMix(source, parts: parts, start: 0,
+                                                       end: song.duration, settings: inputSettings, isExcerpt: false)
+        let analysisStart = seconds / settings.rate
+        busy = "正在分析單曲"
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let signal: SongAudio
+            if let mix {
+                signal = try await Self.readMasteringInput(mix.inputs, effect: nil, trackEffects: mix.inserts, masterVolume: 1)
+            } else {
+                signal = song
+            }
+            try Task.checkCancellation()
+            return options.suggestion(for: signal, at: analysisStart, current: settings.mastering)
+        }
+        sourceMasteringAnalysisTask = Task { [weak self] in
+            defer {
+                if let self, self.sourceMasteringAnalysisID == request {
+                    self.sourceMasteringAnalysisID = nil
+                    self.sourceMasteringAnalysisTask = nil
+                    self.busy = nil
+                }
+            }
+            do {
+                let proposal = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                guard let self, !Task.isCancelled, self.sourceMasteringAnalysisID == request,
+                      self.sourceID == sourceID else { return }
+                self.sourceMasteringSuggestion = proposal
+                self.status = proposal == nil ? "單曲沒有可分析的聲音" : "已完成單曲分析，可檢視並套用建議"
+            } catch {
+                if let self, !Task.isCancelled, self.sourceMasteringAnalysisID == request {
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func takeSourceMasteringSuggestion(for sourceID: UUID) -> MasteringSettings? {
+        guard busy == nil, self.sourceID == sourceID, let proposal = sourceMasteringSuggestion else { return nil }
+        sourceMasteringSuggestion = nil
+        status = "已套用單曲分析建議"
+        return proposal.settings
+    }
+
+    func discardSourceMasteringSuggestion() {
+        guard sourceMasteringSuggestion != nil else { return }
+        sourceMasteringSuggestion = nil
+        status = "已略過單曲分析建議"
+    }
+
+    func cancelSourceMasteringAnalysis() {
+        sourceMasteringAnalysisID = nil
+        if let sourceMasteringAnalysisTask {
+            sourceMasteringAnalysisTask.cancel()
+            self.sourceMasteringAnalysisTask = nil
+            busy = nil
+        }
+        if sourceMasteringSuggestion != nil { sourceMasteringSuggestion = nil }
+    }
+
+    var trackEffectsForRender: [UUID: TrackEffect] { Self.trackEffects(of: session.tracks) }
+
+    static func trackEffects(of tracks: [TrackLane]) -> [UUID: TrackEffect] {
+        Dictionary(tracks.compactMap { track in track.effect.map { (track.id, $0) } },
                    uniquingKeysWith: { first, _ in first })
     }
 
@@ -3171,21 +4042,75 @@ final class SessionModel: ObservableObject {
 
     private nonisolated static func renderMix(_ inputs: [MixClip], to url: URL, effect: MasterEffect?,
                                                trackEffects: [UUID: TrackEffect] = [:], meter: Bool = false,
-                                               floatingPointOutput: Bool = false)
+                                               floatingPointOutput: Bool = false, mastering: MasteringSettings? = nil,
+                                               masterVolume: Double = 1,
+                                               bypassMastering: Bool = false, captureMasteringMonitor: Bool = false,
+                                               retainMasteringInputAt: URL? = nil)
+        async throws -> (duration: Double, levels: [UUID: TrackLevelEnvelope], monitor: MasteringMonitor?) {
+        let useMasteringChain = BuildEdition.isPro && mastering?.isActive == true
+        let appliedMastering = useMasteringChain && !bypassMastering ? mastering : nil
+        let preMaster = appliedMastering == nil ? url : (retainMasteringInputAt ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("BeatBlocks-PreMastering-\(UUID().uuidString).wav"))
+        defer {
+            if preMaster != url && preMaster != retainMasteringInputAt {
+                try? FileManager.default.removeItem(at: preMaster)
+            }
+        }
+
+        let result = try await renderPreMaster(inputs, to: preMaster, effect: effect, trackEffects: trackEffects,
+                                               meter: meter, floatingPointOutput: floatingPointOutput || useMasteringChain,
+                                               preserveHeadroom: useMasteringChain, masterVolume: masterVolume)
+        if let appliedMastering {
+            let audio = try AudioIO.load(preMaster)
+            let processed = MasteringDSP.process(audio, settings: appliedMastering)
+            try AudioIO.writeFloatingMix(processed, to: url)
+            let monitor = captureMasteringMonitor ? MasteringAnalyzer.monitor(input: audio, output: processed) : nil
+            return (processed.duration, result.levels, monitor)
+        }
+        let monitor = captureMasteringMonitor ? (try? AudioIO.load(url)).map {
+            MasteringAnalyzer.monitor(input: $0, output: $0)
+        } : nil
+        return (result.duration, result.levels, monitor)
+    }
+
+    private nonisolated static func renderPreMaster(_ inputs: [MixClip], to url: URL, effect: MasterEffect?,
+                                                    trackEffects: [UUID: TrackEffect], meter: Bool = false,
+                                                    floatingPointOutput: Bool, preserveHeadroom: Bool,
+                                                    masterVolume: Double)
         async throws -> (duration: Double, levels: [UUID: TrackLevelEnvelope]) {
         let prepared = try await TrackEffectRender.inputs(inputs, effects: trackEffects)
         let active = effect.flatMap { $0.bypassed ? nil : $0 }
-        let dry = active == nil ? url : FileManager.default.temporaryDirectory
+        let mixOutput = active == nil ? url : FileManager.default.temporaryDirectory
             .appendingPathComponent("BeatBlocks-MainOut-\(UUID().uuidString).wav")
-        defer { if active != nil { try? FileManager.default.removeItem(at: dry) } }
-        let result = meter ? try AudioIO.mixWithTrackLevels(prepared, to: dry)
-                           : (duration: try AudioIO.mix(prepared, to: dry, floatingPointOutput: floatingPointOutput), levels: [:])
+        defer { if mixOutput != url { try? FileManager.default.removeItem(at: mixOutput) } }
+        let changeVolume = masterVolume != 1
+        let floatingMix = floatingPointOutput || changeVolume
+        var result = meter
+            ? try AudioIO.mixWithTrackLevels(prepared, to: mixOutput, floatingPointOutput: floatingMix,
+                                            preserveHeadroom: preserveHeadroom || changeVolume)
+            : (duration: try AudioIO.mix(prepared, to: mixOutput, floatingPointOutput: floatingMix,
+                                         preserveHeadroom: preserveHeadroom || changeVolume), levels: [:])
         if let active {
-            let length = try await MasterAudioUnit.render(source: dry, to: url, effect: active,
-                                                          floatingPointOutput: floatingPointOutput)
-            return (length, result.levels)
+            result.duration = try await MasterAudioUnit.render(source: mixOutput, to: url, effect: active,
+                                                               floatingPointOutput: floatingMix)
+        }
+        if changeVolume {
+            try AudioIO.applyMainGain(masterVolume, to: url, floatingPointOutput: floatingPointOutput,
+                                     protectPeaks: !floatingPointOutput || !preserveHeadroom)
         }
         return result
+    }
+
+    private nonisolated static func readMasteringInput(_ inputs: [MixClip], effect: MasterEffect?,
+                                                        trackEffects: [UUID: TrackEffect], masterVolume: Double)
+        async throws -> SongAudio {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BeatBlocks-AnalyzeMastering-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await renderPreMaster(inputs, to: url, effect: effect, trackEffects: trackEffects,
+                                      floatingPointOutput: true, preserveHeadroom: true, masterVolume: masterVolume)
+        try Task.checkCancellation()
+        return try AudioIO.load(url)
     }
 
     func export() {
@@ -3236,6 +4161,8 @@ final class SessionModel: ObservableObject {
             let inputs = try mixInputs()
             let effect = session.masterEffect
             let trackEffects = trackEffectsForRender
+            let mastering = session.mastering
+            let masterVolume = session.masterVolume
             let markers = options.includeMarkers ? exportMarkers() : []
             let replaceExisting = FileManager.default.fileExists(atPath: url.path)
             if replaceExisting {
@@ -3256,7 +4183,8 @@ final class SessionModel: ObservableObject {
                         defer { try? FileManager.default.removeItem(at: wave) }
                         let useFloat = options.format == .wav && options.bitDepth == .float32
                         _ = try await Self.renderMix(inputs, to: wave, effect: effect, trackEffects: trackEffects,
-                                                     floatingPointOutput: useFloat)
+                                                     floatingPointOutput: useFloat, mastering: mastering,
+                                                     masterVolume: masterVolume)
                         return try SessionExport.write(mix: wave, to: url, options: options, range: range, markers: markers,
                                                        replaceExisting: replaceExisting)
                     }.value
@@ -3299,39 +4227,92 @@ final class SessionModel: ObservableObject {
         playTimeline(at: time, restartAtEnd: false)
     }
 
-    private func playTimeline(at time: Double, restartAtEnd: Bool = true) {
+    private func playTimeline(at time: Double, restartAtEnd: Bool = true, shouldPlay: Bool = true) {
         if cacheMatchesSession, let previewURL {
-            startPlayer(previewURL, at: time, restartAtEnd: restartAtEnd)
+            if shouldPlay { startPlayer(previewURL, at: time, restartAtEnd: restartAtEnd) }
+            primeMasteringMonitor()
             return
         }
         do {
             let inputs = try mixInputs()
             let effect = session.masterEffect
             let trackEffects = trackEffectsForRender
+            let mastering = session.mastering
+            let masterVolume = session.masterVolume
+            let bypassMastering = masteringAuditionBypassed
+            let captureMonitor = masteringMonitoringEnabled
+            let preMasteringInput = !captureMonitor && !bypassMastering && mastering?.isActive == true
+                ? tempAudioURL() : nil
             let target = tempAudioURL()
             busy = "正在準備時間軸試聽"
             stop()
             let revision = transportRevision
             Task {
-                defer { busy = nil }
+                defer {
+                    busy = nil
+                    primeMasteringMonitor()
+                }
                 do {
                     let result = try await Task.detached(priority: .userInitiated) {
-                        try await Self.renderMix(inputs, to: target, effect: effect, trackEffects: trackEffects, meter: true)
+                        try await Self.renderMix(inputs, to: target, effect: effect, trackEffects: trackEffects, meter: true,
+                                                 mastering: mastering, masterVolume: masterVolume,
+                                                 bypassMastering: bypassMastering,
+                                                 captureMasteringMonitor: captureMonitor,
+                                                 retainMasteringInputAt: preMasteringInput)
                     }.value
                     guard transportRevision == revision else {
                         try? FileManager.default.removeItem(at: target)
+                        if let preMasteringInput { try? FileManager.default.removeItem(at: preMasteringInput) }
                         return
                     }
-                    replacePreview(with: target)
+                    replacePreview(with: target, masteringInput: preMasteringInput)
                     previewTrackLevels = result.levels
                     renderedTimelineDuration = result.duration
+                    masteringMonitor = result.monitor
                     cacheMatchesSession = true
-                    startPlayer(target, at: time, restartAtEnd: restartAtEnd)
+                    if shouldPlay { startPlayer(target, at: time, restartAtEnd: restartAtEnd) }
                 } catch {
+                    try? FileManager.default.removeItem(at: target)
+                    if let preMasteringInput { try? FileManager.default.removeItem(at: preMasteringInput) }
                     if transportRevision == revision { self.error = error.localizedDescription }
                 }
             }
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func primeMasteringMonitor() {
+        guard masteringMonitoringEnabled, cacheMatchesSession, masteringMonitor == nil,
+              masteringMonitorPreparation == nil, let previewURL else { return }
+        // A bypassed preview can reuse its output. A wet preview has a snapshot of its exact input.
+        let inputURL = previewMasteringInputURL
+        let worker = Task.detached(priority: .utility) { () -> MasteringMonitor? in
+            do {
+                try Task.checkCancellation()
+                let output = try AudioIO.load(previewURL)
+                let input = try inputURL.map(AudioIO.load) ?? output
+                try Task.checkCancellation()
+                return MasteringAnalyzer.monitor(input: input, output: output)
+            } catch { return nil }
+        }
+        masteringMonitorPreparation = Task { [weak self] in
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.masteringMonitorPreparation = nil
+            guard self.cacheMatchesSession, self.previewURL == previewURL else { return }
+            self.masteringMonitor = result
+            if result != nil { self.discardPreviewMasteringInput() }
+        }
+    }
+
+    func toggleLoopPlayback() {
+        loopPlaybackEnabled.toggle()
+        if let playerScope, playerScope != .audition {
+            player?.numberOfLoops = loopPlaybackEnabled ? -1 : 0
+        }
     }
 
     func togglePlayback() {
@@ -3350,39 +4331,51 @@ final class SessionModel: ObservableObject {
 
     func preview(_ segment: SourceSegment) {
         guard busy == nil, let source = selectedSource, let song = audio[source.id] else { return }
-        let clip = RenderClip(start: segment.start, end: segment.end, fadeIn: 0.012, fadeOut: 0.020, crossfade: 0)
-        previewAudio(clip, from: song)
+        let clip = TimelineClip(source: source.id, title: segment.title, start: segment.start, end: segment.end,
+                                fadeIn: 0.012, fadeOut: 0.020)
+        previewClip(clip, song: song)
     }
 
     func previewClip(_ id: UUID) {
         guard busy == nil, let clip = timelineClip(id), let song = audio[clip.source] else { return }
-        if !clip.muted && clip.stemSelection == nil && !clip.hasAudibleOutEffect && clip.gainDB == 0
+        previewClip(clip, song: song)
+    }
+
+    private func previewClip(_ stored: TimelineClip, song: SongAudio) {
+        let inheritedFrom = stored.stemSelection == nil ? stored.source : nil
+        let clip = stored.inheritingStems(from: media(stored.source))
+        if !clip.muted && clip.stemSelection == nil && !clip.hasAudibleOutEffect
+            && !clip.hasAudibleContinuousEffect && clip.gainDB == 0
             && (clip.gainPoints ?? []).isEmpty && clip.pan == 0 && (clip.panPoints ?? []).isEmpty {
             let render = RenderClip(start: clip.start, end: clip.end, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
-                                    crossfade: 0, rate: clip.rate, preservePitch: clip.preservePitch)
-            previewAudio(render, from: song)
+                                    crossfade: 0, rate: clip.rate, preservePitch: clip.preservePitch,
+                                    fadeInBend: clip.fadeInBend ?? 0, fadeOutBend: clip.fadeOutBend ?? 0)
+            prepareAudition(inheritingStemsFrom: inheritedFrom) { url in
+                _ = try AudioIO.render(song, clips: [render], to: url)
+            }
             return
         }
 
         do {
             let isolated = clip.muted ? [] : try clipAudioParts(clip, original: song)
             let inputs = clipAuditionInputs(clip, parts: isolated)
-            prepareAudition { url in _ = try AudioIO.mix(inputs, to: url) }
+            prepareAudition(inheritingStemsFrom: inheritedFrom) { url in _ = try AudioIO.mix(inputs, to: url) }
         } catch { self.error = error.localizedDescription }
     }
 
-    private func previewAudio(_ clip: RenderClip, from song: SongAudio) {
-        prepareAudition { url in _ = try AudioIO.render(song, clips: [clip], to: url) }
-    }
-
     private func clipAuditionInputs(_ clip: TimelineClip, parts: [ClipAudioPart]) -> [MixClip] {
-        var inputs = parts.map { part -> MixClip in
-            let render = RenderClip(start: clip.start, end: min(clip.end, part.audio.duration),
+        let groups = groupClipAudio(parts, combining: clip.hasAudibleContinuousEffect,
+                                    out: { clipOutEffect(clip, for: $0, cutoff: clip.duration) },
+                                    continuous: { clipContinuousEffect(clip, for: $0) })
+        var inputs = groups.map { group -> MixClip in
+            let render = RenderClip(start: clip.start, end: min(clip.end, group.audio.duration),
                                     fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, crossfade: 0,
-                                    rate: clip.rate, preservePitch: clip.preservePitch)
-            return MixClip(audio: part.audio, clip: render, position: 0, gain: Float(clip.gainLinear),
-                           outEffect: clipOutEffect(clip, for: part, cutoff: clip.duration),
-                           gainPoints: clip.gainPoints ?? [], pan: clip.pan, panPoints: clip.panPoints ?? [])
+                                    rate: clip.rate, preservePitch: clip.preservePitch,
+                                    fadeInBend: clip.fadeInBend ?? 0, fadeOutBend: clip.fadeOutBend ?? 0)
+            return MixClip(audio: group.audio, clip: render, position: 0, gain: Float(clip.gainLinear),
+                           outEffect: group.outEffect,
+                           gainPoints: clip.gainPoints ?? [], pan: clip.pan, panPoints: clip.panPoints ?? [],
+                           continuousEffect: group.continuousEffect, additionalAudio: group.additionalAudio)
         }
         let audibleEnd = inputs.map { ($0.clip.end - $0.clip.start) / $0.clip.rate }.max() ?? 0
         if audibleEnd < clip.duration - 0.000_001 {
@@ -3394,7 +4387,8 @@ final class SessionModel: ObservableObject {
         return inputs
     }
 
-    private func prepareAudition(label: String = "正在準備段落試聽",
+    private func prepareAudition(label: String = "正在準備段落試聽", arrangement: ArrangementAudition? = nil,
+                                 inheritingStemsFrom: UUID? = nil,
                                  _ render: @escaping @Sendable (URL) throws -> Void) {
         stop()
         let revision = transportRevision
@@ -3408,9 +4402,15 @@ final class SessionModel: ObservableObject {
                     try? FileManager.default.removeItem(at: target)
                     return
                 }
+                guard startPlayer(target, at: 0, scope: .audition) else {
+                    try? FileManager.default.removeItem(at: target)
+                    return
+                }
+                inheritedStemPreviewSourceID = inheritingStemsFrom
                 replacePreview(with: target)
-                cacheMatchesSession = false
-                startPlayer(target, at: 0, source: true)
+                invalidateTimelineCache()
+                arrangementPreview = arrangement
+                arrangementAuditionActive = arrangement != nil
             } catch {
                 try? FileManager.default.removeItem(at: target)
                 if revision == transportRevision { self.error = error.localizedDescription }
@@ -3420,130 +4420,367 @@ final class SessionModel: ObservableObject {
 
     func seek(_ time: Double) {
         guard time.isFinite else { return }
-        playhead = boundedPosition(time)
+        let position = boundedPosition(time)
         if !previewingSource, let player {
-            player.currentTime = min(playhead, player.duration)
+            player.currentTime = min(position, player.duration)
+        }
+        playhead = position
+    }
+
+    @discardableResult
+    func playOriginalSource(_ sourceID: UUID, at seconds: Double) -> Bool {
+        startSourceAudition(sourceID, at: seconds, settings: SourceAuditionSettings(), captureMasteringMonitor: false)
+    }
+
+    func toggleSeratoPreview(_ file: URL) {
+        guard busy == nil, file.isFileURL else { return }
+        if seratoPreviewURL == file, previewingSource {
+            togglePlayback()
+        } else if startPlayer(file, at: 0, scope: .audition) {
+            seratoPreviewURL = file
         }
     }
 
-    func playOriginalSource(_ sourceID: UUID, at seconds: Double) {
-        guard busy == nil, seconds.isFinite, let source = media(sourceID) else { return }
-        let position = min(max(0, seconds), max(0, source.duration - 0.001))
-        startPlayer(URL(fileURLWithPath: source.path), at: position, source: true)
+    func stopSeratoPreview() {
+        if seratoPreviewURL != nil { stop() }
     }
 
-    func playAdjustedSource(_ sourceID: UUID, at seconds: Double, settings: SourceAuditionSettings) {
+    func playAdjustedSource(_ sourceID: UUID, at seconds: Double, settings: SourceAuditionSettings,
+                            captureMasteringMonitor: Bool = false) {
+        _ = startSourceAudition(sourceID, at: seconds, settings: settings,
+                                captureMasteringMonitor: captureMasteringMonitor)
+    }
+
+    private func startSourceAudition(_ sourceID: UUID, at seconds: Double, settings: SourceAuditionSettings,
+                                     captureMasteringMonitor: Bool) -> Bool {
         guard busy == nil, seconds.isFinite, (0.5...2).contains(settings.rate),
-              (0...1.5).contains(settings.volume), let source = media(sourceID), let song = audio[sourceID] else { return }
-        if settings.rate == 1, settings.volume == 1, settings.mixer == TrackDJMixer() {
-            playOriginalSource(sourceID, at: seconds)
+              (0...1.5).contains(settings.volume), let source = media(sourceID), let song = audio[sourceID] else { return false }
+        let capture = captureMasteringMonitor && self.sourceID == sourceID
+        let selection = source.wholeSongStemParts
+        if selection == nil, sourceAuditionUsesOriginal(settings) {
+            let position = min(max(0, seconds), max(0, source.duration - 0.001))
+            if startPlayer(URL(fileURLWithPath: source.path), at: position, scope: .singleSong) {
+                inheritedStemPreviewSourceID = sourceID
+                if capture { prepareDrySourceMasteringMonitor { song } }
+                return true
+            }
+            return false
+        }
+        let required = requiredSourceAuditionStems(for: source, settings: settings)
+        if let required, !availableStems(required, for: sourceID) {
+            if selection != nil {
+                error = AppText.format("「%@」的整首歌曲 Stem 尚未就緒。請重新套用 Stem，或還原原音。", source.label)
+            } else {
+                stop()
+                let revision = transportRevision
+                prepareStemAssets(forSource: sourceID, recordPreparation: false) { [weak self] in
+                    guard let self, self.transportRevision == revision else { return }
+                    _ = self.startSourceAudition(sourceID, at: seconds, settings: settings,
+                                                captureMasteringMonitor: captureMasteringMonitor)
+                }
+            }
+            return false
+        }
+        let parts = required.map { self.cachedStemParts($0, source: source) }
+            ?? [ClipAudioPart(stem: nil, audio: song)]
+        return renderSourceAudition(source, song: song, parts: parts, at: seconds, settings: settings, stem: nil,
+                                    captureMasteringMonitor: capture)
+    }
+
+    private func sourceAuditionUsesOriginal(_ settings: SourceAuditionSettings) -> Bool {
+        settings.rate == 1 && settings.volume == 1 && settings.mixer == TrackDJMixer() && !settings.hasEffects
+    }
+
+    private func requiredSourceAuditionStems(for source: SourceMedia, settings: SourceAuditionSettings) -> Set<StemPart>? {
+        let continuous = settings.activeContinuousFX
+        let routesStems = continuous.audible && continuous.route != nil
+        return source.wholeSongStemParts ?? (routesStems ? Set(StemPart.allCases) : nil)
+    }
+
+    func toggleSourceStemPreview(_ part: StemPart, sourceID: UUID, range: ClosedRange<Double>,
+                                 settings: SourceAuditionSettings) {
+        guard busy == nil, let source = media(sourceID), range.lowerBound.isFinite, range.upperBound.isFinite else { return }
+        let start = min(source.duration, max(0, range.lowerBound))
+        let end = min(source.duration, range.upperBound)
+        guard end - start >= 0.020 else { return }
+        let stem = SourceStemAudition(sourceID: sourceID, part: part, range: start...end)
+        if sourceStemPreview == stem, sourceAuditionCache?.settings == settings {
+            togglePlayback()
+        } else {
+            playSourceStem(stem, at: start, settings: settings)
+        }
+    }
+
+    func playSourceStem(_ stem: SourceStemAudition, at seconds: Double, settings: SourceAuditionSettings) {
+        guard busy == nil, let source = media(stem.sourceID), seconds.isFinite,
+              (0.5...2).contains(settings.rate), (0...1.5).contains(settings.volume) else { return }
+        if let path = source.stemPaths?[stem.part.rawValue], let song = stemAudio[path] {
+            renderSourceAudition(source, song: song, parts: [ClipAudioPart(stem: stem.part, audio: song)],
+                                 at: seconds, settings: settings, stem: stem)
             return
         }
-
-        let position = min(max(0, seconds), max(0, source.duration - 0.001)) / settings.rate
-        if let cached = sourceAuditionCache, cached.sourceID == sourceID, cached.path == source.path,
-           cached.settings == settings, FileManager.default.fileExists(atPath: cached.url.path) {
-            startPlayer(cached.url, at: position, source: true, sourceRate: settings.rate)
-            return
-        }
-
-        let clip = RenderClip(start: 0, end: song.duration, fadeIn: 0, fadeOut: 0, crossfade: 0,
-                              rate: settings.rate, preservePitch: settings.preservePitch)
-        let input = MixClip(audio: song, clip: clip, position: 0, gain: Float(settings.volume),
-                            trackID: sourceID, djMixer: settings.mixer)
         stop()
         let revision = transportRevision
+        prepareStemAssets(forSource: source.id) { [weak self] in
+            guard let self, self.transportRevision == revision,
+                  let path = self.media(stem.sourceID)?.stemPaths?[stem.part.rawValue],
+                  let song = self.stemAudio[path] else { return }
+            self.renderSourceAudition(source, song: song, parts: [ClipAudioPart(stem: stem.part, audio: song)],
+                                      at: seconds, settings: settings, stem: stem)
+        }
+    }
+
+    private func cachedStemParts(_ parts: Set<StemPart>, source: SourceMedia) -> [ClipAudioPart] {
+        StemPart.allCases.filter(parts.contains).compactMap { part in
+            guard let path = source.stemPaths?[part.rawValue], let audio = stemAudio[path] else { return nil }
+            return ClipAudioPart(stem: part, audio: audio)
+        }
+    }
+
+    private func sourceAuditionMix(_ source: SourceMedia, parts: [ClipAudioPart], start: Double, end: Double,
+                                  settings: SourceAuditionSettings, isExcerpt: Bool)
+        -> (inputs: [MixClip], inserts: [UUID: TrackEffect]) {
+        let edge = isExcerpt ? min(0.005, (end - start) / 4) : 0
+        let bpm = source.bpm.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 120
+        let continuous = settings.activeContinuousFX
+        let effect = continuous.audible
+            ? ClipContinuousEffect(settings: continuous, beatLength: 60 / (bpm * settings.rate)) : nil
+        let groups = groupClipAudio(parts, combining: true) { part in
+            let wet = continuous.route.map { route in part.stem.map(route.contains) ?? false } ?? true
+            return wet ? effect : nil
+        }
+        var inputs: [MixClip] = groups.map { group in
+            let clip = RenderClip(start: start, end: min(end, group.audio.duration),
+                                  fadeIn: edge, fadeOut: edge, crossfade: 0,
+                                  rate: settings.rate, preservePitch: settings.preservePitch)
+            return MixClip(audio: group.audio, clip: clip, position: 0, gain: Float(settings.volume),
+                           trackID: source.id, djMixer: settings.mixer, continuousEffect: group.continuousEffect,
+                           additionalAudio: group.additionalAudio)
+        }
+        let duration = (end - start) / settings.rate
+        let audibleEnd = inputs.map { ($0.clip.end - $0.clip.start) / $0.clip.rate }.max() ?? 0
+        if audibleEnd < duration - 0.000_001 {
+            let frame = 1.0 / 48_000
+            let silence = SongAudio(sampleRate: 48_000, channels: [[0], [0]])
+            let tail = RenderClip(start: 0, end: frame, fadeIn: 0, fadeOut: 0, crossfade: 0)
+            inputs.append(MixClip(audio: silence, clip: tail, position: max(0, duration - frame), gain: 0))
+        }
+        let inserts = parts.isEmpty ? [:] : settings.insertEffect.map { [source.id: $0] } ?? [:]
+        return (inputs, inserts)
+    }
+
+    @discardableResult
+    private func renderSourceAudition(_ source: SourceMedia, song: SongAudio, parts: [ClipAudioPart], at seconds: Double,
+                                      settings: SourceAuditionSettings, stem: SourceStemAudition?,
+                                      captureMasteringMonitor: Bool = false) -> Bool {
+        let start = stem?.range.lowerBound ?? 0
+        let end = min(song.duration, stem?.range.upperBound ?? song.duration)
+        guard end > start else { return false }
+        let scope: PlayerScope = stem == nil ? .singleSong : .audition
+        let position = min(max(0, seconds - start), max(0, end - start - 0.001)) / settings.rate
+        if let cached = sourceAuditionCache, cached.sourceID == source.id, cached.path == source.path,
+           cached.bpm == source.bpm,
+           cached.settings == settings, cached.stem == stem, cached.parts == source.wholeSongStemParts,
+           FileManager.default.fileExists(atPath: cached.url.path),
+           !captureMasteringMonitor || cached.monitor != nil || !settings.mastering.isActive {
+            if startPlayer(cached.url, at: position, scope: scope, sourceRate: settings.rate) {
+                sourceStemPreview = stem
+                if stem == nil { inheritedStemPreviewSourceID = source.id }
+                if captureMasteringMonitor {
+                    if let monitor = cached.monitor {
+                        sourceMasteringMonitor = monitor
+                    } else {
+                        prepareDrySourceMasteringMonitor(cachedURL: cached.url) { try AudioIO.load(cached.url) }
+                    }
+                }
+                return true
+            }
+            return false
+        }
+
+        let mix = sourceAuditionMix(source, parts: parts, start: start, end: end,
+                                    settings: settings, isExcerpt: stem != nil)
+        stop()
+        let revision = transportRevision
+        let monitorRevision = sourceMasteringMonitorRevision
         let url = tempAudioURL()
-        busy = "正在準備單曲 DJ 試聽"
+        busy = stem == nil ? "正在準備單曲 DJ 試聽" : "正在準備 Stem 試聽"
         Task {
             defer { busy = nil }
             do {
-                _ = try await Task.detached(priority: .userInitiated) { try AudioIO.mix([input], to: url) }.value
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try await Self.renderMix(mix.inputs, to: url, effect: nil, trackEffects: mix.inserts,
+                                             mastering: settings.mastering,
+                                             captureMasteringMonitor: captureMasteringMonitor)
+                }.value
                 guard revision == transportRevision else {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
                 if let previous = sourceAuditionCache?.url { try? FileManager.default.removeItem(at: previous) }
-                sourceAuditionCache = (sourceID, source.path, settings, url)
-                startPlayer(url, at: position, source: true, sourceRate: settings.rate)
+                sourceAuditionCache = (source.id, source.path, source.bpm, settings, stem,
+                                       source.wholeSongStemParts, url, result.monitor)
+                let publishMonitor = captureMasteringMonitor && monitorRevision == sourceMasteringMonitorRevision
+                if startPlayer(url, at: position, scope: scope, sourceRate: settings.rate) {
+                    sourceStemPreview = stem
+                    if stem == nil { inheritedStemPreviewSourceID = source.id }
+                    if publishMonitor { sourceMasteringMonitor = result.monitor }
+                }
             } catch {
                 try? FileManager.default.removeItem(at: url)
                 if revision == transportRevision { self.error = error.localizedDescription }
             }
         }
+        return false
+    }
+
+    private func prepareDrySourceMasteringMonitor(cachedURL: URL? = nil,
+                                                   read: @escaping @Sendable () throws -> SongAudio) {
+        let revision = sourceMasteringMonitorRevision
+        let worker = Task.detached(priority: .utility) { () -> MasteringMonitor? in
+            guard !Task.isCancelled, let audio = try? read(), !Task.isCancelled else { return nil }
+            return MasteringAnalyzer.monitor(input: audio, output: audio)
+        }
+        sourceMasteringMonitorPreparation = Task { [weak self] in
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled, self.sourceMasteringMonitorRevision == revision else { return }
+            self.sourceMasteringMonitorPreparation = nil
+            if let cachedURL, self.sourceAuditionCache?.url == cachedURL { self.sourceAuditionCache?.monitor = result }
+            self.sourceMasteringMonitor = result
+        }
+    }
+
+    private func clearSourceMasteringMonitor() {
+        sourceMasteringMonitorRevision &+= 1
+        sourceMasteringMonitorPreparation?.cancel()
+        sourceMasteringMonitorPreparation = nil
+        if sourceMasteringMonitor != nil { sourceMasteringMonitor = nil }
     }
 
     func seekSourcePreview(_ time: Double) {
         guard previewingSource, time.isFinite, let player else { return }
-        player.currentTime = min(max(time / sourceAuditionRate, 0), max(0, player.duration - 0.001))
+        let start = sourceStemPreview?.range.lowerBound ?? 0
+        let upper = sourceStemPreview.map { ($0.range.upperBound - start) / sourceAuditionRate } ?? player.duration
+        player.currentTime = min(max((time - start) / sourceAuditionRate, 0), max(0, min(upper, player.duration) - 0.001))
     }
 
     func tick() {
         guard playing, let player else { return }
         if !player.isPlaying {
-            if !previewingSource { playhead = 0 }
+            let finishedTimeline = !previewingSource
             stop()
-        } else {
-            if !previewingSource {
-                playhead = player.currentTime
-                let next = previewTrackLevels.mapValues { $0.levels(at: playhead) }
-                if next != trackOutputLevels { trackOutputLevels = next }
-            }
-            player.updateMeters()
-            let left = max(-60, min(0, player.peakPower(forChannel: 0)))
-            let right = player.numberOfChannels > 1 ? max(-60, min(0, player.peakPower(forChannel: 1))) : left
-            outputLevels = [left, right]
+            if finishedTimeline { playhead = 0 }
+            return
         }
+        if !previewingSource {
+            let position = player.currentTime
+            playbackMeters.updateTracks(previewTrackLevels.mapValues { $0.levels(at: position) })
+        }
+        player.updateMeters()
+        let left = max(-60, min(0, player.peakPower(forChannel: 0)))
+        let right = player.numberOfChannels > 1 ? max(-60, min(0, player.peakPower(forChannel: 1))) : left
+        playbackMeters.updateOutput(left: left, right: right)
     }
 
     func stop() {
         transportRevision &+= 1
+        arrangementAuditionActive = false
         stopPlayer()
     }
 
     private func stopPlayer() {
+        if timelinePlaying, let player { playhead = player.currentTime }
         player?.stop()
         player = nil
+        playerScope = nil
         playing = false
         previewingSource = false
-        outputLevels = [-60, -60]
-        trackOutputLevels = [:]
+        if seratoPreviewURL != nil { seratoPreviewURL = nil }
+        if sourceStemPreview != nil { sourceStemPreview = nil }
+        inheritedStemPreviewSourceID = nil
+        clearSourceMasteringMonitor()
+        playbackMeters.clear()
     }
 
     private func pause() {
         player?.pause()
+        if timelinePlaying, let player { playhead = player.currentTime }
         playing = false
-        outputLevels = [-60, -60]
-        trackOutputLevels = [:]
+        playbackMeters.clear()
     }
 
-    private func startPlayer(_ url: URL, at time: Double, source: Bool = false, restartAtEnd: Bool = true,
-                             sourceRate: Double = 1) {
+    func applyAudioOutputSelection() {
+        if let player {
+            let selected = AudioOutputDevice.selectedUID
+            if player.currentDevice != selected { player.currentDevice = selected }
+        }
+    }
+
+    @discardableResult
+    private func startPlayer(_ url: URL, at time: Double, scope: PlayerScope = .timeline, restartAtEnd: Bool = true,
+                             sourceRate: Double = 1) -> Bool {
         do {
             let candidate = try AVAudioPlayer(contentsOf: url)
-            if !restartAtEnd && time >= candidate.duration { return }
+            if let device = AudioOutputDevice.selectedUID { candidate.currentDevice = device }
+            if !restartAtEnd && time >= candidate.duration { return false }
             candidate.currentTime = time < candidate.duration ? time : 0
             candidate.isMeteringEnabled = true
+            candidate.numberOfLoops = loopPlaybackEnabled && scope != .audition ? -1 : 0
             stop()
+            guard candidate.play() else {
+                error = "無法開始播放，請確認 Mac 的音訊輸出。"
+                return false
+            }
             player = candidate
-            previewingSource = source
+            playerScope = scope
             sourceAuditionRate = sourceRate
-            playing = candidate.play()
-            if !playing { error = "無法開始播放，請確認 Mac 的音訊輸出。" }
-        } catch { self.error = error.localizedDescription }
+            playing = true
+            previewingSource = scope != .timeline
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
     }
 
     private func tempAudioURL() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("beatblocks-\(UUID()).wav")
     }
 
-    private func replacePreview(with url: URL) {
+    private func replacePreview(with url: URL, masteringInput: URL? = nil) {
         if let previewURL { try? FileManager.default.removeItem(at: previewURL) }
+        discardPreviewMasteringInput()
         previewURL = url
+        previewMasteringInputURL = masteringInput
+        arrangementPreview = nil
+    }
+
+    private func invalidateTimelineCache() {
+        cacheMatchesSession = false
+        arrangementPreview = nil
+        masteringMonitor = nil
+        cancelMasteringMonitorPreparation()
+        discardPreviewMasteringInput()
+    }
+
+    private func cancelMasteringMonitorPreparation() {
+        masteringMonitorPreparation?.cancel()
+        masteringMonitorPreparation = nil
+    }
+
+    private func discardPreviewMasteringInput() {
+        if let previewMasteringInputURL { try? FileManager.default.removeItem(at: previewMasteringInputURL) }
+        previewMasteringInputURL = nil
     }
 }
 
 extension SessionModel {
+    static let arrangementSliceBeatOptions = [1, 4, 8, 16, 32, 64]
+
     var arrangement: ArrangementProject { session.arrangement ?? ArrangementProject() }
 
     private func editArrangement(_ label: String, _ edit: (inout ArrangementProject) -> Void) {
@@ -3560,6 +4797,17 @@ extension SessionModel {
     func setArrangementBPM(_ bpm: Double) {
         guard ArrangementProject.bpmRange.contains(bpm) else { return }
         editArrangement("調整編排 BPM") { $0.bpm = bpm }
+    }
+
+    func setArrangementSync(_ enabled: Bool) {
+        editArrangement("切換編曲 BPM 同步") { $0.syncTempo = enabled }
+    }
+
+    /// Analyzed or calibrated tempo of every source, used to stretch samples to the project BPM.
+    var arrangementSourceBPMs: [UUID: Double] {
+        session.sources.reduce(into: [:]) { result, source in
+            if let bpm = source.bpm { result[source.id] = bpm }
+        }
     }
 
     @discardableResult
@@ -3585,16 +4833,17 @@ extension SessionModel {
     }
 
     @discardableResult
-    func autoFillSelectedArrangementPads() -> Int {
+    func autoFillSelectedArrangementPads(beats: Int = 1) -> Int {
         guard let clip = selectedClip else {
             status = "請先在多軌選取片段，或指定原音範圍。"
             return 0
         }
-        return autoFillArrangementPads(sourceID: clip.source, start: clip.start, end: clip.end)
+        return autoFillArrangementPads(sourceID: clip.source, start: clip.start, end: clip.end, beats: beats)
     }
 
     @discardableResult
-    func autoFillArrangementPads(sourceID: UUID, start: Double, end: Double) -> Int {
+    func autoFillArrangementPads(sourceID: UUID, start: Double, end: Double, beats: Int = 1) -> Int {
+        guard Self.arrangementSliceBeatOptions.contains(beats) else { return 0 }
         guard busy == nil, let source = media(sourceID),
               let bpm = source.bpm, (20...400).contains(bpm),
               source.firstBeat.isFinite, source.firstBeat >= 0, source.firstBeat < source.duration else {
@@ -3606,27 +4855,32 @@ extension SessionModel {
             status = "請指定原音內的有效取樣範圍。"
             return 0
         }
-        let openPads = arrangement.pads.indices.filter { arrangement.pads[$0] == nil }.prefix(8)
+        let pads = arrangement.pads
+        let openPads = pads.indices.filter { pads[$0] == nil }.prefix(8)
         guard !openPads.isEmpty else {
             status = "取樣墊已滿，請先清除一個取樣墊。"
             return 0
         }
         let beat = 60 / bpm
-        let first = source.firstBeat + ceil((start - source.firstBeat) / beat - 0.000_000_001) * beat
-        let chops = openPads.enumerated().compactMap { offset, pad -> (Int, ArrangementSample)? in
-            let begin = first + Double(offset) * beat
-            guard begin + beat <= end + 0.000_000_001 else { return nil }
-            return (pad, ArrangementSample(sourceID: sourceID, start: max(start, begin),
-                                           end: min(end, begin + beat)))
+        let firstIndex = max(0, ceil((start - source.firstBeat) / beat - 0.000_000_001))
+        let sliceDuration = Double(beats) * beat
+        let first = source.firstBeat + firstIndex * beat
+        var chops: [(Int, ArrangementSample)] = []
+        for (offset, pad) in openPads.enumerated() {
+            let begin = first + Double(offset) * sliceDuration
+            let finish = first + Double(offset + 1) * sliceDuration
+            guard finish <= end + 0.000_000_001 else { break }
+            let sample = ArrangementSample(sourceID: sourceID, start: max(start, begin), end: min(end, finish))
+            chops.append((pad, sample))
         }
         guard !chops.isEmpty else {
-            status = "選取範圍裡沒有完整的一拍。"
+            status = "選取範圍裡沒有完整的 \(beats) 拍。"
             return 0
         }
         editArrangement("按拍點切分取樣") { project in
             for (pad, sample) in chops { project.pads[pad] = sample }
         }
-        status = "已填入 \(chops.count) 個取樣墊"
+        status = "已填入 \(chops.count) 個取樣墊，每片 \(beats) 拍"
         return chops.count
     }
 
@@ -3647,7 +4901,9 @@ extension SessionModel {
         let names = Set(arrangement.scenes.map(\.name))
         var number = 1
         while names.contains("場景 \(number)") { number += 1 }
-        let scene = ArrangementScene(name: name.flatMap(ArrangementProject.sceneName) ?? "場景 \(number)", bars: bars)
+        let custom = name.flatMap(ArrangementProject.sceneName)
+        var scene = ArrangementScene(name: custom ?? "場景 \(number)", bars: bars)
+        scene.autoNamed = custom == nil
         editArrangement("加入編排場景") { $0.scenes.append(scene) }
         return scene.id
     }
@@ -3656,7 +4912,10 @@ extension SessionModel {
         editArrangement("調整編排場景") { project in
             guard let index = project.scenes.firstIndex(where: { $0.id == id }) else { return }
             var scene = project.scenes[index]
-            if let name = name.flatMap(ArrangementProject.sceneName) { scene.name = name }
+            if let name = name.flatMap(ArrangementProject.sceneName), name != scene.name {
+                scene.name = name
+                scene.autoNamed = false
+            }
             if let bars, ArrangementProject.barOptions.contains(bars), bars != scene.bars {
                 scene.bars = bars
                 scene.hits = scene.hits.filter { $0.step < scene.stepCount }
@@ -3711,33 +4970,73 @@ extension SessionModel {
         editArrangement("移除歌曲順序項目") { $0.song.removeAll { $0.id == id } }
     }
 
-    func previewArrangementPad(_ index: Int) {
-        guard busy == nil, arrangement.pads.indices.contains(index),
+    /// How one pad is auditioned at the speed the arrangement plays it.
+    /// Original-speed pads keep the single-source render; stretched pads use the stereo mixer.
+    func arrangementPadPreview(_ index: Int) -> ArrangementPadPreview? {
+        guard arrangement.pads.indices.contains(index),
               let sample = arrangement.pads[index], let song = audio[sample.sourceID],
-              sample.fits(in: song.duration) else {
-            status = "這個取樣墊還沒有可播放的音訊。"
-            return
+              sample.fits(in: song.duration) else { return nil }
+        let rate = arrangement.playbackRate(for: sample, sourceBPMs: arrangementSourceBPMs)
+        guard rate != 1 else {
+            return .render(song, RenderClip(start: sample.start, end: sample.end, fadeIn: 0, fadeOut: 0, crossfade: 0))
         }
-        let clip = RenderClip(start: sample.start, end: sample.end, fadeIn: 0, fadeOut: 0, crossfade: 0)
-        prepareAudition(label: "正在準備取樣試聽") { url in
-            _ = try AudioIO.render(song, clips: [clip], to: url)
-        }
+        let clip = RenderClip(start: sample.start, end: sample.end, fadeIn: 0, fadeOut: 0, crossfade: 0,
+                              rate: rate, preservePitch: true)
+        return .mix([MixClip(audio: song, clip: clip, position: 0, gain: 1)])
     }
 
-    func previewArrangement(_ playback: ArrangementPlayback) {
-        guard let plan = playableArrangement(playback) else { return }
+    /// Mix inputs for an arrangement audition; a silent final frame keeps trailing rests in the render.
+    func arrangementPreviewInputs(_ playback: ArrangementPlayback) -> [MixClip]? {
+        guard let plan = playableArrangement(playback) else { return nil }
         var inputs = plan.hits.compactMap { hit -> MixClip? in
             guard let song = audio[hit.sample.sourceID] else { return nil }
             let range = RenderClip(start: hit.sample.start, end: hit.sample.end,
-                                   fadeIn: hit.edgeFade, fadeOut: hit.edgeFade, crossfade: 0)
+                                   fadeIn: hit.edgeFade, fadeOut: hit.edgeFade, crossfade: 0,
+                                   rate: hit.rate, preservePitch: true)
             return MixClip(audio: song, clip: range, position: hit.position, gain: 1)
         }
         let frame = 1.0 / 48_000
         let silence = SongAudio(sampleRate: 48_000, channels: [[0], [0]])
         let tail = RenderClip(start: 0, end: frame, fadeIn: 0, fadeOut: 0, crossfade: 0)
         inputs.append(MixClip(audio: silence, clip: tail, position: plan.duration - frame, gain: 0))
-        let mix = inputs
-        prepareAudition(label: "正在準備編排試聽") { url in _ = try AudioIO.mix(mix, to: url) }
+        return inputs
+    }
+
+    func previewArrangementPad(_ index: Int) {
+        let audition = ArrangementAudition.pad(index)
+        if busy == nil, replayArrangementPreview(audition) { return }
+        guard busy == nil, let preview = arrangementPadPreview(index) else {
+            status = "這個取樣墊還沒有可播放的音訊。"
+            return
+        }
+        switch preview {
+        case .render(let song, let clip):
+            prepareAudition(label: "正在準備取樣試聽", arrangement: audition) { url in
+                _ = try AudioIO.render(song, clips: [clip], to: url)
+            }
+        case .mix(let inputs):
+            guard (try? AudioIO.validateMix(inputs)) != nil else {
+                status = "這個取樣太長，無法用同步速度試聽。關閉 SYNC 可用原速試聽。"
+                return
+            }
+            prepareAudition(label: "正在準備取樣試聽", arrangement: audition) { url in _ = try AudioIO.mix(inputs, to: url) }
+        }
+    }
+
+    func previewArrangement(_ playback: ArrangementPlayback) {
+        let audition = ArrangementAudition.playback(playback)
+        if busy == nil, replayArrangementPreview(audition) { return }
+        guard let inputs = arrangementPreviewInputs(playback) else { return }
+        prepareAudition(label: "正在準備編排試聽", arrangement: audition) { url in _ = try AudioIO.mix(inputs, to: url) }
+    }
+
+    private func replayArrangementPreview(_ audition: ArrangementAudition) -> Bool {
+        guard arrangementPreview == audition, let previewURL,
+              FileManager.default.fileExists(atPath: previewURL.path) else { return false }
+        stop()
+        arrangementAuditionActive = startPlayer(previewURL, at: 0, scope: .audition)
+        if !arrangementAuditionActive { arrangementPreview = nil }
+        return true
     }
 
     @discardableResult
@@ -3745,7 +5044,7 @@ extension SessionModel {
         guard let plan = playableArrangement(playback) else { return false }
         let start = position ?? currentTimelineTime
         let end = start + plan.duration
-        guard start.isFinite, start >= 0, end <= 3600 else {
+        guard start.isFinite, start >= 0, end.isFinite else {
             status = "編排超出時間軸範圍，請先移動播放頭。"
             return false
         }
@@ -3763,22 +5062,30 @@ extension SessionModel {
             }
             trackNames.insert(name)
             let clips = hits.map { hit in
-                TimelineClip(source: hit.sample.sourceID, title: source.label, start: hit.sample.start,
-                             end: hit.sample.end, position: start + hit.position,
-                             fadeIn: hit.edgeFade, fadeOut: hit.edgeFade, transition: 0)
+                var clip = TimelineClip(source: hit.sample.sourceID, title: source.label, start: hit.sample.start,
+                                        end: hit.sample.end, position: start + hit.position,
+                                        fadeIn: hit.edgeFade, fadeOut: hit.edgeFade, transition: 0)
+                if hit.rate != 1 { clip.rate = hit.rate }
+                return clip
             }
             return TrackLane(name: name, clips: clips, beatLocked: false)
         }
         guard let firstLane = lanes.first, let firstClip = firstLane.clips.first else { return false }
         let clipIDs = Set(lanes.flatMap(\.clips).map(\.id))
         let lastHit = plan.hits.lazy.map(\.finish).max() ?? 0
+        var candidate = session
+        candidate.tracks.append(contentsOf: lanes)
+        if lastHit < plan.duration - 0.000_001,
+           !candidate.markers.contains(where: { abs($0.time - end) < 0.001 }) {
+            candidate.markers.append(SessionMarker(time: end, title: "編排結尾"))
+            candidate.markers.sort { $0.time < $1.time }
+        }
+        if let issue = mixLimitIssue(candidate) {
+            status = issue
+            return false
+        }
         change(label: "將編排加入多軌") { project in
-            project.tracks.append(contentsOf: lanes)
-            if lastHit < plan.duration - 0.000_001,
-               !project.markers.contains(where: { abs($0.time - end) < 0.001 }) {
-                project.markers.append(SessionMarker(time: end, title: "編排結尾"))
-                project.markers.sort { $0.time < $1.time }
-            }
+            project = candidate
             sourceID = firstClip.source
             assignSelection(clipIDs, primary: firstClip.id, track: firstLane.id)
         }
@@ -3786,9 +5093,28 @@ extension SessionModel {
         return true
     }
 
+    /// Why `candidate` could not be played or exported, checked with the same inputs, plug-in routing and
+    /// mixer plan as a real render. `session` is never assigned, so nothing is published. Nil when it fits.
+    func mixLimitIssue(_ candidate: MusicSession) -> String? {
+        let inputs: [MixClip]
+        do {
+            inputs = try mixInputs(of: candidate)
+        } catch let issue as SessionIssue {
+            return issue.message
+        } catch {
+            return error.localizedDescription
+        }
+        do {
+            try TrackEffectRender.validate(inputs, effects: Self.trackEffects(of: candidate.tracks))
+            return nil
+        } catch {
+            return "加入後會超過混音上限（最多 20,000 個片段、約 11 分鐘），請縮短歌曲順序或先移除部分片段。"
+        }
+    }
+
     private func playableArrangement(_ playback: ArrangementPlayback) -> ArrangementPlan? {
         guard busy == nil else { return nil }
-        guard let plan = arrangement.plan(for: playback) else {
+        guard let plan = arrangement.plan(for: playback, sourceBPMs: arrangementSourceBPMs) else {
             status = "請先加入有效場景。編排試聽最長 10 分鐘。"
             return nil
         }
@@ -3804,6 +5130,13 @@ extension SessionModel {
         }
         return plan
     }
+}
+
+/// How one arrangement pad is auditioned: original-speed pads keep the single-source render,
+/// tempo-synced pads go through the stereo mixer.
+enum ArrangementPadPreview {
+    case render(SongAudio, RenderClip)
+    case mix([MixClip])
 }
 
 func formatTime(_ seconds: Double, precise: Bool = false) -> String {

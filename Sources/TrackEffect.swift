@@ -381,6 +381,13 @@ enum VST3Host {
                 try Task.checkCancellation()
                 throw SessionIssue(message: "VST3「\(effect.name)」處理逾時。可先旁通這個外掛。")
             }
+            try Task.checkCancellation()
+            if process.terminationReason == .uncaughtSignal {
+                let message = command == "parameters"
+                    ? "VST3「%@」在讀取參數時當機。可先旁通此外掛。"
+                    : "VST3「%@」在處理音訊時當機。可先旁通此外掛。"
+                throw SessionIssue(message: AppText.format(message, effect.name))
+            }
             let size = (try? response.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let data = size > 0 && size <= 1_000_000 ? (try? Data(contentsOf: response)) ?? Data() : Data()
             guard process.terminationStatus == 0 else {
@@ -399,22 +406,56 @@ enum VST3Host {
 }
 
 enum TrackEffectRender {
-    static func inputs(_ clips: [MixClip], effects: [UUID: TrackEffect]) async throws -> [MixClip] {
+    struct Group {
+        let trackID: UUID
+        let effect: TrackEffect
+        let clips: [MixClip]
+    }
+
+    /// Splits mix inputs the way a render does: clips on a track with an active plug-in are pre-mixed per track,
+    /// everything else goes straight to the main mix.
+    static func routing(_ clips: [MixClip], effects: [UUID: TrackEffect]) -> (master: [MixClip], groups: [Group]) {
         let active = effects.filter { !$0.value.bypassed }
-        guard !active.isEmpty else { return clips }
+        guard !active.isEmpty else { return (clips, []) }
         let routed = Dictionary(grouping: clips.compactMap { clip -> (UUID, MixClip)? in
             guard let track = clip.trackID, active[track] != nil else { return nil }
             return (track, clip)
         }, by: { $0.0 })
-        guard !routed.isEmpty else { return clips }
-        var master = clips.filter { clip in clip.trackID.map { routed[$0] == nil } ?? true }
+        guard !routed.isEmpty else { return (clips, []) }
+        let master = clips.filter { clip in clip.trackID.map { routed[$0] == nil } ?? true }
+        let groups = routed.keys.sorted(by: { $0.uuidString < $1.uuidString }).compactMap { trackID -> Group? in
+            guard let effect = active[trackID], let track = routed[trackID]?.map(\.1) else { return nil }
+            return Group(trackID: trackID, effect: effect, clips: track)
+        }
+        return (master, groups)
+    }
+
+    /// Checks every mix a render would run against the mixer's limits, without running plug-ins.
+    /// A plug-in's tail is unknown until it runs, so each group enters the main mix at its dry length.
+    static func validate(_ clips: [MixClip], effects: [UUID: TrackEffect]) throws {
+        let routed = routing(clips, effects: effects)
+        var master = routed.master
+        let frame = 1.0 / 48_000
+        let silence = SongAudio(sampleRate: 48_000, channels: [[0], [0]])
+        let tail = RenderClip(start: 0, end: frame, fadeIn: 0, fadeOut: 0, crossfade: 0)
+        for group in routed.groups {
+            let duration = try AudioIO.validateMix(group.clips)
+            master.append(MixClip(audio: silence, clip: tail, position: max(0, duration - frame), gain: 0))
+        }
+        try AudioIO.validateMix(master)
+    }
+
+    static func inputs(_ clips: [MixClip], effects: [UUID: TrackEffect]) async throws -> [MixClip] {
+        let routed = routing(clips, effects: effects)
+        guard !routed.groups.isEmpty else { return clips }
+        var master = routed.master
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("BeatBlocks-TrackFX-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
-        for trackID in routed.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+        for group in routed.groups {
             try Task.checkCancellation()
-            guard let plugin = active[trackID], let track = routed[trackID]?.map(\.1) else { continue }
+            let trackID = group.trackID, plugin = group.effect, track = group.clips
             let source = directory.appendingPathComponent("\(trackID)-in.wav")
             let destination = directory.appendingPathComponent("\(trackID)-out.wav")
             let duration = try AudioIO.mixPluginInput(track, to: source)
@@ -429,7 +470,7 @@ enum TrackEffectRender {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                throw SessionIssue(message: "音軌外掛「\(plugin.name)」處理失敗。\(error.localizedDescription)")
+                throw SessionIssue(message: AppText.format("音軌外掛「%@」處理失敗。%@", plugin.name, error.localizedDescription))
             }
             let wet = try AudioIO.load(destination)
             guard wet.sampleRate == 48_000, wet.channels.count == 2,

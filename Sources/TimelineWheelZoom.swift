@@ -30,15 +30,60 @@ struct TimelineVisibleRange: Equatable, Sendable {
     }
 }
 
+extension PlaybackFollowMode {
+    func focus(at time: Double, viewport: TimelineVisibleRange, documentDuration: Double) -> TimelineFocus? {
+        guard self != .off, time.isFinite, documentDuration.isFinite,
+              viewport.start.isFinite, viewport.duration.isFinite, viewport.duration > 0,
+              viewport.pointsPerSecond.isFinite, viewport.pointsPerSecond > 0 else { return nil }
+        if self == .page, time >= viewport.start,
+           time < viewport.start + viewport.duration * 0.98 { return nil }
+        let anchor = TimelineFocus(time: time, viewportFraction: self == .page ? 0.08 : 0.5)
+        let scale = viewport.pointsPerSecond
+        let target = anchor.offset(at: scale, viewportWidth: viewport.duration * scale,
+                                   documentWidth: documentDuration * scale)
+        let threshold = self == .center ? 4.0 : 1.0
+        return abs(target - viewport.start * scale) >= threshold ? anchor : nil
+    }
+}
+
+struct TimelineDrawingPlot: Identifiable {
+    let id: Int
+    let bounds: ClosedRange<Double>
+
+    static func visible(in documentWidth: Double, viewportWidth: Double, scale: Double,
+                        measured: TimelineVisibleRange, focus: TimelineFocus?) -> [Self] {
+        let overscan = 48.0
+        func plot(at start: Double) -> ClosedRange<Double> {
+            let left = min(max(0, documentWidth - viewportWidth), max(0, start))
+            return max(0, floor(left - overscan))...min(documentWidth, ceil(left + viewportWidth + overscan))
+        }
+
+        let measuredScale = measured.pointsPerSecond > 0 ? measured.pointsPerSecond : scale
+        let current = plot(at: measured.duration > 0 ? measured.start * measuredScale : 0)
+        guard let focus, focus.scale == scale else { return [Self(id: 0, bounds: current)] }
+
+        // Cover both native scroll positions while AppKit moves to the zoom anchor.
+        let target = plot(at: focus.offset(at: scale, viewportWidth: viewportWidth, documentWidth: documentWidth))
+        if current.overlaps(target) {
+            let lower = min(current.lowerBound, target.lowerBound)
+            let upper = max(current.upperBound, target.upperBound)
+            return [Self(id: 0, bounds: lower...upper)]
+        }
+        return [Self(id: 0, bounds: target), Self(id: 1, bounds: current)]
+    }
+}
+
 extension View {
     @MainActor
     func timelineWheelZoom(scale: Binding<Double>, limits: ClosedRange<Double>, focus: TimelineFocus?,
                            documentWidth: ((Double) -> Double)? = nil,
+                           onZoom: ((TimelineFocus) -> Void)? = nil,
                            onViewportChange: ((TimelineVisibleRange) -> Void)? = nil) -> some View {
         background {
             GeometryReader { geometry in
                 TimelineWheelBridge(scale: scale, limits: limits, focus: focus,
                                     documentWidth: documentWidth,
+                                    onZoom: onZoom,
                                     onViewportChange: onViewportChange)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .allowsHitTesting(false)
@@ -79,7 +124,7 @@ private struct TrackHeightWheelBridge: NSViewRepresentable {
 
 private final class TrackHeightWheelView: NSView {
     var height: Binding<Double>?
-    var limits = 80.0...240.0
+    var limits = TimelineZoom.trackHeightLimits
     private var monitor: Any?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -131,6 +176,7 @@ private struct TimelineWheelBridge: NSViewRepresentable {
     let limits: ClosedRange<Double>
     let focus: TimelineFocus?
     let documentWidth: ((Double) -> Double)?
+    let onZoom: ((TimelineFocus) -> Void)?
     let onViewportChange: ((TimelineVisibleRange) -> Void)?
 
     func makeNSView(context: Context) -> TimelineWheelView {
@@ -143,6 +189,7 @@ private struct TimelineWheelBridge: NSViewRepresentable {
         nsView.scale = scale
         nsView.limits = limits
         nsView.documentWidth = documentWidth
+        nsView.onZoom = onZoom
         nsView.updateViewportCallback(onViewportChange)
         nsView.reveal(focus)
     }
@@ -178,9 +225,11 @@ private final class TimelineWheelView: NSView {
     var scale: Binding<Double>?
     var limits: ClosedRange<Double> = 5...72
     var documentWidth: ((Double) -> Double)?
+    var onZoom: ((TimelineFocus) -> Void)?
     private var monitor: Any?
     private var placement: Placement?
     private weak var placementScroll: NSScrollView?
+    private var placingViewport = false
     private var lastFocus: UUID?
     private var wheelAxis: ScrollAxis?
     private var suppressMomentum = false
@@ -203,6 +252,7 @@ private final class TimelineWheelView: NSView {
         lastFocus = focus.id
         placementScroll = nil
         placement = Placement(position: .focus(focus), scale: focus.scale)
+        placeReadyZoom()
         scheduleViewportUpdate()
     }
 
@@ -225,6 +275,7 @@ private final class TimelineWheelView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        placeReadyZoom()
         scheduleViewportUpdate()
     }
 
@@ -312,6 +363,7 @@ private final class TimelineWheelView: NSView {
         guard let scale, let document = scroll.documentView else { return }
         let clip = scroll.contentView
         let viewportWidth = Double(clip.bounds.width)
+        guard viewportWidth > 0 else { return }
         let viewportX = Double(clip.convert(windowPoint, from: nil).x - clip.bounds.minX)
         let previous = placementScroll === scroll || placementScroll == nil ? placement : nil
         let currentScale = previous?.scale ?? scale.wrappedValue
@@ -327,7 +379,10 @@ private final class TimelineWheelView: NSView {
         placementScroll = scroll
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { scale.wrappedValue = nextScale }
+        withTransaction(transaction) {
+            onZoom?(TimelineFocus(time: focusTime, scale: nextScale, viewportFraction: viewportX / viewportWidth))
+            scale.wrappedValue = nextScale
+        }
         scheduleViewportUpdate()
     }
 
@@ -356,19 +411,14 @@ private final class TimelineWheelView: NSView {
         if let placement {
             scroll.layoutSubtreeIfNeeded()
             let scaleMatches = placement.scale.map { abs($0 - scale) < 0.0001 } ?? true
-            let widthMatches = placement.scale.flatMap { documentWidth?($0) }.map { expected in
-                abs(document.frame.width - expected) <= max(1, expected.ulp * 16)
-            } ?? true
-            if !scaleMatches || !widthMatches {
+            if !scaleMatches || !documentMatches(placement, document: document) {
                 // Don't pair a new scale with the origin from the old scroll geometry.
                 if retryPlacement() { return }
             }
             self.placement = nil
             placementScroll = nil
             if scaleMatches {
-                let offset = placement.position.start(at: scale, viewportWidth: Double(clip.bounds.width),
-                                                      documentWidth: Double(document.frame.width))
-                scrollTimeline(scroll, to: document.frame.minX + offset)
+                place(placement, at: scale, in: scroll, document: document)
             }
         }
         guard let callback = viewportCallback else { return }
@@ -382,6 +432,32 @@ private final class TimelineWheelView: NSView {
            abs(lastViewport.duration - next.duration) * scale < 0.5 { return }
         lastViewport = next
         callback(next)
+    }
+
+    private func documentMatches(_ placement: Placement, document: NSView) -> Bool {
+        guard let expected = placement.scale.flatMap({ documentWidth?($0) }) else { return true }
+        return abs(document.frame.width - expected) <= max(1, expected.ulp * 16)
+    }
+
+    private func placeReadyZoom() {
+        // Apply the anchor during native layout, before AppKit presents its temporary clamped origin.
+        // Keep the viewport callback deferred so SwiftUI state isn't changed from layout.
+        guard !placingViewport, let placement, let targetScale = placement.scale,
+              let scale = scale?.wrappedValue, abs(targetScale - scale) < 0.0001,
+              let scroll = placementScroll ?? observedClip?.enclosingScrollView,
+              let document = scroll.documentView, documentMatches(placement, document: document) else { return }
+        place(placement, at: scale, in: scroll, document: document)
+    }
+
+    private func place(_ placement: Placement, at scale: Double, in scroll: NSScrollView, document: NSView) {
+        let clip = scroll.contentView
+        let offset = placement.position.start(at: scale, viewportWidth: Double(clip.bounds.width),
+                                              documentWidth: Double(document.frame.width))
+        let origin = document.frame.minX + offset
+        guard !placingViewport, abs(clip.bounds.minX - origin) > 0.25 else { return }
+        placingViewport = true
+        defer { placingViewport = false }
+        scrollTimeline(scroll, to: origin)
     }
 
     @discardableResult
@@ -408,6 +484,7 @@ private final class TimelineWheelView: NSView {
         ]
         viewportObservers = sources.map { name, view in
             center.addObserver(forName: name, object: view, queue: .main) { [weak self] _ in
+                self?.placeReadyZoom()
                 self?.scheduleViewportUpdate()
             }
         }

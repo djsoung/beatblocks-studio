@@ -34,12 +34,29 @@ struct BeatBlocksRelease: Sendable {
 }
 
 enum BeatBlocksReleaseClient {
-    static let endpoint = URL(string: "https://api.github.com/repos/djsoung/beatblocks-studio/releases/latest")!
+    static let endpoint = URL(string: "https://api.github.com/repos/djsoung/beatblocks-studio/releases?per_page=20")!
 
     private struct Payload: Decodable {
+        struct Asset: Decodable { let name: String }
+
         let tag_name: String
         let prerelease: Bool
         let draft: Bool
+        let assets: [Asset]
+
+        var matchesEdition: Bool {
+            let edition = BuildEdition.isPro ? "pro" : "lite"
+            return assets.contains { asset in
+                let name = asset.name.lowercased()
+                return name.hasSuffix(".dmg")
+                    && name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(edition[...])
+            }
+        }
+
+        var versionTag: String {
+            let editionSuffix = BuildEdition.isPro ? "-pro" : "-lite"
+            return tag_name.hasSuffix(editionSuffix) ? String(tag_name.dropLast(editionSuffix.count)) : tag_name
+        }
     }
 
     private enum Failure: Error {
@@ -63,7 +80,7 @@ enum BeatBlocksReleaseClient {
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
-    static func latest(using session: URLSession? = nil) async throws -> BeatBlocksRelease {
+    static func latest(using session: URLSession? = nil) async throws -> BeatBlocksRelease? {
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("BeatBlocks-Studio", forHTTPHeaderField: "User-Agent")
@@ -73,13 +90,16 @@ enum BeatBlocksReleaseClient {
         }
         guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
         guard data.count <= 2_000_000,
-              let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              !payload.draft, !payload.prerelease,
-              let version = BeatBlocksReleaseVersion(payload.tag_name),
-              let page = URL(string: "https://github.com/djsoung/beatblocks-studio/releases/tag/\(payload.tag_name)") else {
+              let payloads = try? JSONDecoder().decode([Payload].self, from: data) else {
             throw Failure.invalidRelease
         }
-        return BeatBlocksRelease(version: version, page: page)
+        return payloads.compactMap { payload -> BeatBlocksRelease? in
+            guard !payload.draft, !payload.prerelease, payload.matchesEdition,
+                  let version = BeatBlocksReleaseVersion(payload.versionTag),
+                  let page = URL(string: "https://github.com/djsoung/beatblocks-studio/releases/tag/\(payload.tag_name)")
+            else { return nil }
+            return BeatBlocksRelease(version: version, page: page)
+        }.max { $0.version < $1.version }
     }
 }
 
@@ -132,8 +152,7 @@ private final class BeatBlocksUpdateManager: ObservableObject {
                     if manualRequested { notice = .failed }
                     return
                 }
-                let latest = try await BeatBlocksReleaseClient.latest()
-                if latest.version > current {
+                if let latest = try await BeatBlocksReleaseClient.latest(), latest.version > current {
                     let lastNotice = preferences.string(forKey: lastNoticeKey).flatMap(BeatBlocksReleaseVersion.init)
                     let isNewNotice = lastNotice.map { $0 < latest.version } ?? true
                     if manualRequested || (automaticChecks && isNewNotice) {
@@ -174,12 +193,12 @@ private struct BeatBlocksReleaseUpdates: ViewModifier {
     private func alert(_ notice: BeatBlocksUpdateNotice) -> Alert {
         switch notice {
         case .available(let current, let latest):
-            return Alert(title: Text("有新版 BeatBlocks Studio"),
+            return Alert(title: Text(AppText.format("有新版 %@", BuildEdition.productName)),
                          message: Text(AppText.format("目前版本 %@，最新版本 %@。", current.description, latest.version.description)),
                          primaryButton: .default(Text("前往下載頁面")) { openURL(latest.page) },
                          secondaryButton: .cancel(Text("稍後")))
         case .current(let version):
-            return Alert(title: Text("已是最新版本"),
+            return Alert(title: Text(AppText.label("此版本目前無更新")),
                          message: Text(AppText.format("目前版本 %@。", version.description)),
                          dismissButton: .default(Text("好")))
         case .failed:

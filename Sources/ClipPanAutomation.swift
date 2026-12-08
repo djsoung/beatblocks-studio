@@ -7,6 +7,7 @@ struct ClipPanAutomation: View {
         let add: (Double, Double) -> Void
         let move: (UUID, Double, Double) -> Void
         let remove: (UUID) -> Void
+        var snapSourceTime: (Double) -> Double = { $0 }
     }
 
     private enum Preview {
@@ -52,7 +53,9 @@ struct ClipPanAutomation: View {
             if let editing {
                 let hitRegion = panHitRegion(original)
                 editableLine(curve, original: original, points: visiblePoints, hitRegion: hitRegion, editing: editing)
-                ForEach(visiblePoints) { point in editablePoint(point, hitRegion: hitRegion, editing: editing) }
+                ForEach(visiblePoints) { point in
+                    editablePoint(point, hitRegion: hitRegion, envelope: original, editing: editing)
+                }
             } else {
                 ForEach(visiblePoints) { point in
                     diamond.position(location(time: point.time, pan: point.pan))
@@ -96,13 +99,13 @@ struct ClipPanAutomation: View {
             .contentShape(shape)
             .gesture(DragGesture(minimumDistance: 3).exclusively(before: SpatialTapGesture())
                 .updating($preview) { event, value, _ in
-                    if case .first(let drag) = event { value = lineEdit(drag, original: original) }
+                    if case .first(let drag) = event { value = lineEdit(drag, original: original, editing: editing) }
                 }
                 .onEnded { event in
                     editing.select()
                     switch event {
                     case .first(let drag):
-                        switch lineEdit(drag, original: original) {
+                        switch lineEdit(drag, original: original, editing: editing) {
                         case .balance(_, let pan): editing.setBalance(pan)
                         case .point(let point): editing.add(point.time, point.pan)
                         }
@@ -112,7 +115,9 @@ struct ClipPanAutomation: View {
                             return abs(center.x - tap.location.x) <= pointTarget / 2
                                 && abs(center.y - tap.location.y) <= pointTarget / 2
                         }) else { return }
-                        let time = sourceTime(at: tap.location.x)
+                        let time = automationPointSourceTime(sourceTime(at: tap.location.x),
+                                                             within: clip.start...clip.end,
+                                                             snapping: editing.snapSourceTime)
                         editing.add(time, original.pan(at: time))
                     }
                 })
@@ -120,7 +125,8 @@ struct ClipPanAutomation: View {
             .accessibilityHidden(true)
     }
 
-    private func editablePoint(_ point: ClipPanPoint, hitRegion: Path, editing: Editing) -> some View {
+    private func editablePoint(_ point: ClipPanPoint, hitRegion: Path, envelope: ClipPanEnvelope,
+                               editing: Editing) -> some View {
         let shown: ClipPanPoint
         if case .point(let changed) = preview, changed.id == point.id { shown = changed }
         else { shown = point }
@@ -133,12 +139,14 @@ struct ClipPanAutomation: View {
             .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("editor-surface"))
                 .exclusively(before: SpatialTapGesture())
                 .updating($preview) { event, value, _ in
-                    if case .first(let drag) = event { value = .point(move(point, by: drag.translation)) }
+                    if case .first(let drag) = event {
+                        value = .point(move(point, by: drag.translation, envelope: envelope, editing: editing))
+                    }
                 }
                 .onEnded { event in
                     editing.select()
                     if case .first(let drag) = event {
-                        let moved = move(point, by: drag.translation)
+                        let moved = move(point, by: drag.translation, envelope: envelope, editing: editing)
                         editing.move(moved.id, moved.time, moved.pan)
                     }
                 })
@@ -168,17 +176,23 @@ struct ClipPanAutomation: View {
         }
     }
 
-    private func lineEdit(_ drag: DragGesture.Value, original: ClipPanEnvelope) -> Preview {
-        let time = sourceTime(at: drag.startLocation.x)
+    private func lineEdit(_ drag: DragGesture.Value, original: ClipPanEnvelope, editing: Editing) -> Preview {
+        let rawTime = sourceTime(at: drag.startLocation.x)
+        if original.points.isEmpty {
+            return .balance(time: rawTime, pan: shiftedPan(original.pan(at: rawTime), by: drag.translation.height))
+        }
+        let time = automationPointSourceTime(rawTime, within: clip.start...clip.end, snapping: editing.snapSourceTime)
         let pan = shiftedPan(original.pan(at: time), by: drag.translation.height)
-        if original.points.isEmpty { return .balance(time: time, pan: pan) }
         return .point(ClipPanPoint(time: time, pan: pan))
     }
 
-    private func move(_ point: ClipPanPoint, by translation: CGSize) -> ClipPanPoint {
-        let time = point.time + translation.width / max(size.width, 0.000_001) * sourceSpan
-        return ClipPanPoint(id: point.id, time: min(clip.end, max(clip.start, time)),
-                            pan: shiftedPan(point.pan, by: translation.height))
+    private func move(_ point: ClipPanPoint, by translation: CGSize, envelope: ClipPanEnvelope,
+                      editing: Editing) -> ClipPanPoint {
+        let rawTime = point.time + translation.width / max(size.width, 0.000_001) * sourceSpan
+        let time = automationPointSourceTime(rawTime, within: clip.start...clip.end,
+                                             snapping: translation.width == 0 ? { $0 } : editing.snapSourceTime)
+        guard !envelope.points.contains(where: { $0.id != point.id && $0.time == time }) else { return point }
+        return ClipPanPoint(id: point.id, time: time, pan: shiftedPan(point.pan, by: translation.height))
     }
 
     private func shiftedPan(_ start: Double, by offset: Double) -> Double {

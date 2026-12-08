@@ -9,18 +9,28 @@ private let accent = BeatBlocksPalette.accent
 private let textStrong = BeatBlocksPalette.ink
 private let textSoft = BeatBlocksPalette.secondary
 private let edge = BeatBlocksPalette.line
-private let productName = "BeatBlocks Studio"
+private let productName = BuildEdition.productName
+private let productIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+    .flatMap { NSImage(contentsOf: $0) }
+
+private extension Notification.Name {
+    static let beatBlocksSplitAtPlayhead = Notification.Name("BeatBlocksSplitAtPlayhead")
+}
 
 @main
 struct BeatBlocksApp: App {
     @StateObject private var model = SessionModel()
+    @NSApplicationDelegateAdaptor private var closeDelegate: SessionCloseAppDelegate
     @AppStorage("beatblocks.language") private var language: AppLanguage = .traditionalChinese
     @AppStorage("beatblocks.appearance") private var appearance: AppAppearance = .dark
-    @AppStorage("beatblocks.hiddenInspectorSections") private var hiddenInspectorSections = ""
+    @AppStorage("beatblocks.autoBackupMinutes") private var autoBackupMinutes = 5
 
     var body: some Scene {
         Window(productName, id: "editor") {
             Editor(model: model)
+                .background { SessionCloseProtection(appDelegate: closeDelegate) }
+                .onAppear { closeDelegate.confirmClose = model.confirmClose }
+                .task(id: autoBackupMinutes) { await runAutomaticBackups() }
                 .releaseUpdates()
                 .preferredColorScheme(appearance.colorScheme)
                 .environment(\.locale, language.locale)
@@ -30,6 +40,7 @@ struct BeatBlocksApp: App {
         }
         .defaultSize(width: 1340, height: 810)
         .commands {
+            BeatBlocksAboutCommands()
             CommandGroup(after: .appInfo) {
                 Button(AppText.label("檢查更新…")) {
                     NotificationCenter.default.post(name: .beatBlocksCheckForUpdates, object: nil)
@@ -37,9 +48,7 @@ struct BeatBlocksApp: App {
             }
             CommandGroup(after: .windowList) {
                 Menu(AppText.label("右側內容")) {
-                    ForEach(InspectorSection.allCases, id: \.self) { section in
-                        Toggle(AppText.label(section.title), isOn: inspectorVisibility(section))
-                    }
+                    InspectorSectionMenuOptions()
                 }
             }
             CommandGroup(replacing: .help) {
@@ -53,6 +62,7 @@ struct BeatBlocksApp: App {
                 Button(AppText.label("開啟 Session"), action: model.open)
                     .keyboardShortcut("o")
                 RecentSessionsMenu(model: model)
+                Button(AppText.label("開啟自動備份…"), action: model.openAutomaticBackup)
                 Button(AppText.label("匯入音檔"), action: model.chooseSource)
                     .keyboardShortcut("i")
             }
@@ -86,21 +96,83 @@ struct BeatBlocksApp: App {
                 Button(AppText.label("在播放頭加標記（M）"), action: model.addMarker)
                 Button(AppText.label("加時間軸標記（⇧M）"), action: model.addSessionMarker)
                 Button(AppText.label("切換自動吸附（S）"), action: model.toggleSnap)
-                Button(AppText.label("在播放頭切開"), action: model.splitAtPlayhead).disabled(model.selectedClip == nil)
+                Button(AppText.label("在播放頭切開")) {
+                    NotificationCenter.default.post(name: .beatBlocksSplitAtPlayhead, object: nil)
+                }
+                .disabled(model.selectedClip == nil)
             }
         }
         Settings { AppSettingsView(model: model) }
+        Window(AppText.format("關於 %@", productName), id: "about") {
+            BeatBlocksAboutView()
+                .preferredColorScheme(appearance.colorScheme)
+                .environment(\.locale, language.locale)
+        }
+        .windowResizability(.contentSize)
+        .commandsRemoved()
     }
 
-    private func inspectorVisibility(_ section: InspectorSection) -> Binding<Bool> {
-        Binding {
-            !hiddenInspectorSections.split(separator: ",").contains { $0 == section.rawValue }
-        } set: { visible in
-            var hidden = Set(hiddenInspectorSections.split(separator: ",").map(String.init))
-            if visible { hidden.remove(section.rawValue) }
-            else { hidden.insert(section.rawValue) }
-            hiddenInspectorSections = hidden.sorted().joined(separator: ",")
+    private func runAutomaticBackups() async {
+        guard autoBackupMinutes > 0 else { return }
+        let interval = Duration.seconds(60 * min(autoBackupMinutes, 120))
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: interval) }
+            catch { return }
+            if !Task.isCancelled { await model.autoBackup() }
         }
+    }
+
+}
+
+private struct BeatBlocksAboutCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button(AppText.format("關於 %@", productName)) { openWindow(id: "about") }
+        }
+    }
+}
+
+private struct BeatBlocksAboutView: View {
+    private let producerWebsite = URL(string: "https://www.twstreetdance.com/")!
+    private let producerLogo = Bundle.main.url(forResource: "dj-soung-logo", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let productIcon {
+                Image(nsImage: productIcon)
+                    .resizable()
+                    .frame(width: 66, height: 66)
+                    .accessibilityHidden(true)
+            }
+            Text(productName).font(.title2.bold())
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text(AppText.format("版本 %@", version))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Text(AppText.label("製作人")).font(.subheadline).foregroundStyle(.secondary)
+                .padding(.top, 6)
+            Link(destination: producerWebsite) {
+                if let producerLogo {
+                    Image(nsImage: producerLogo)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 154)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color(red: 0.07, green: 0.08, blue: 0.10),
+                                    in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    Text("DJ Soung")
+                }
+            }
+            .accessibilityLabel("DJ Soung")
+        }
+        .padding(24)
+        .frame(width: 340)
     }
 }
 
@@ -109,15 +181,25 @@ private struct Editor: View {
     @State private var scale = 17.0
     @AppStorage("beatblocks.trackHeight") private var trackHeight = 112.0
     @AppStorage("beatblocks.showDJTrackControls") private var showDJTrackControls = false
+    @AppStorage("beatblocks.multitrackPlaybackFollow") private var multitrackPlaybackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.djTrackPanelWidth") private var djTrackPanelWidth = 216.0
     @AppStorage("beatblocks.showClipGainLine") private var showClipGainLine = false
     @AppStorage("beatblocks.showClipPanLine") private var showClipPanLine = false
     @State private var beats = 8
     @State private var selectedEightCounts: Set<Int> = []
-    @State private var selectedHalfEightCount = false
+    @State private var inspectorSectionsOpen = false
     @State private var mode: WorkspaceMode = .multitrack
+    @State private var masteringScope: MasteringScope = .mainOut
+    @State private var sourceMasteringBypassed = false
+    @State private var arrangementSelection = ArrangementWorkspaceSelection()
+    @State private var musicalTimeline = false
+    @State private var musicalReference: TimelineMusicalGrid?
+    @State private var musicalGainLine = true
+    @State private var musicalPanLine = false
+    @AppStorage("beatblocks.musicalSnapDivision") private var musicalSnapDivision: MusicalSnapDivision = .beat
     @State private var tool: TimelineTool = .pointer
     @State private var sourceCursor = 0.0
+    @State private var playbackEditContext = PlaybackEditContext()
     @State private var sourceFocus: TimelineFocus?
     @State private var sourceZoomRequest: SourceZoomRequest?
     @AppStorage("beatblocks.shortcutProfile") private var shortcutProfile: ShortcutProfile = .beatBlocks
@@ -149,7 +231,9 @@ private struct Editor: View {
     @State private var edgePreview: ClipEdgePreview?
     @State private var gainPreview: ClipGainPreview?
     @State private var joinPreview: CrossfadeWindow?
+    @State private var activeJoinEdge: CrossfadeHandleSide?
     @State private var timelineFocus: TimelineFocus?
+    @State private var timelineZoomRenderFocus: TimelineFocus?
     @State private var timelineSliderAnchor: TimelineFocus?
     @State private var externalAudioHover = false
     @State private var waveforms: [UUID: AudioEnvelope] = [:]
@@ -159,7 +243,8 @@ private struct Editor: View {
     @GestureState private var joinDragActive = false
     @GestureState private var marqueeActive = false
     @GestureState private var djTrackPanelDrag = 0.0
-    private let trackHeightLimits = 80.0...240.0
+    private let trackHeightLimits = TimelineZoom.trackHeightLimits
+    private let fadeGripSize = 20.0
     private var djTrackSizeFraction: Double { min(1, max(0, (trackHeight - trackHeightLimits.lowerBound) / 32)) }
     private var laneHeight: Double { trackHeight + (showDJTrackControls ? 58 + 24 * djTrackSizeFraction : 0) }
     private var trackHeaderWidth: Double {
@@ -170,6 +255,12 @@ private struct Editor: View {
     private var stretchEdges: Bool { tool == .stretch }
     private var snapTolerance: Double { min(0.45, 14 / scale) }
     private var trimSnapTolerance: Double { min(0.08, 8 / scale) }
+    private var gainLineVisible: Bool { musicalTimeline ? musicalGainLine : showClipGainLine }
+    private var panLineVisible: Bool { musicalTimeline ? musicalPanLine : showClipPanLine }
+    private var musicalGrid: TimelineMusicalGrid? {
+        guard musicalTimeline else { return nil }
+        return musicalReference ?? TimelineMusicalGrid(bpm: 120, origin: 0)
+    }
 
     private var editorLayout: some View {
         VStack(spacing: 0) {
@@ -180,15 +271,20 @@ private struct Editor: View {
                     dragBlock(id: source.id, title: source.label, kind: .song)
                 }, dragSegment: { segment in
                     dragBlock(id: segment.id, title: segment.title, kind: .segment)
-                }, seedTimeline: mode != .arrangement)
+                })
                 .frame(width: 256)
                 Divider()
                 if mode == .multitrack {
                     workstation
                     Divider()
                     inspector.frame(width: 245)
-                } else if mode == .arrangement {
-                    ArrangementWorkspace(model: model) { mode = .multitrack }
+                } else if BuildEdition.isPro && mode == .arrangement {
+                    ArrangementWorkspace(model: model, selection: $arrangementSelection,
+                                         onPad: activateArrangementPad) { mode = .multitrack }
+                } else if mode == .mixer {
+                    MixerWorkspace(model: model)
+                } else if BuildEdition.isPro && mode == .mastering {
+                    masteringWorkstation
                 } else {
                     sourceWorkstation
                 }
@@ -239,7 +335,12 @@ private struct Editor: View {
         .onChange(of: blockDragActive) { _, active in if !active { dragPreview = nil } }
         .onChange(of: edgeDragActive) { _, active in if !active { edgePreview = nil } }
         .onChange(of: gainDragActive) { _, active in if !active { gainPreview = nil } }
-        .onChange(of: joinDragActive) { _, active in if !active { joinPreview = nil } }
+        .onChange(of: joinDragActive) { _, active in
+            if !active {
+                joinPreview = nil
+                activeJoinEdge = nil
+            }
+        }
         .onChange(of: marqueeActive) { _, active in if !active { marquee = nil } }
 
         let selectionState = gestureState
@@ -247,6 +348,9 @@ private struct Editor: View {
         .onChange(of: model.clipID) { _, _ in
             clearEightCountSelection()
             clipGridOpen = false
+            if musicalTimeline, musicalReference == nil {
+                musicalReference = model.selectedClip.flatMap(beatGrid(for:))
+            }
         }
         .onChange(of: model.selectedClip?.duration) { _, _ in clearEightCountSelection() }
 
@@ -260,22 +364,38 @@ private struct Editor: View {
         }
 
         let workspaceState = noticeState
-        .onChange(of: mode) { _, _ in
+        .onChange(of: mode, initial: true) { previous, current in
+            model.seedsTimelineOnImport = current != .arrangement
+            guard previous != current else { return }
+            if model.timelinePlaying,
+               (previous == .multitrack && current == .mixer) || (previous == .mixer && current == .multitrack) {
+                return
+            }
             model.stop()
             sourceAuditioning = false
         }
         .onChange(of: model.sourceID) { _, _ in
-            if mode == .source { model.stop() }
+            if mode == .source || isSingleSongMastering { model.stop() }
             sourceAuditioning = false
             sourceCursor = 0
+            sourceMasteringBypassed = false
         }
         .onChange(of: sourceDJControlsVisible) { _, _ in refreshSourceAudition() }
+        .onChange(of: model.documentRevision) { _, _ in
+            musicalReference = musicalTimeline ? referenceBeatGrid : nil
+            if model.importedAuditionSessionName != nil {
+                mode = .multitrack
+                timelineFocus = TimelineFocus(time: 0)
+            }
+        }
         .onChange(of: model.session.sources.count) { before, after in
             if before == 0, after > 0 {
                 timelineFocus = TimelineFocus(time: 0)
             }
         }
 
+        let waveformRequest = WaveformLoadRequest(sourceIDs: model.session.sources.map(\.id),
+                                                  displaysWaveforms: mode == .source || mode == .multitrack)
         let editorSurface = workspaceState
         .background(canvasColor)
         .foregroundStyle(textStrong)
@@ -286,15 +406,29 @@ private struct Editor: View {
                          onSelectTool: { tool = $0 }, onGainLine: toggleGainLineEditing,
                          onTimelineZoom: zoomCurrentWorkspace,
                          onToggleWorkspace: toggleWorkspaceMode,
-                         profile: mode == .arrangement ? .beatBlocks : shortcutProfile,
+                         onArrangementPad: BuildEdition.isPro && mode == .arrangement ? activateArrangementPad : nil,
+                         loopPlaybackShortcutEnabled: mode != .arrangement,
+                         profile: mode == .mastering || mode == .arrangement || mode == .mixer ? .beatBlocks : shortcutProfile,
                          onProfileAction: performProfileShortcut)
         .dropDestination(for: URL.self, action: placeDroppedAudio, isTargeted: { externalAudioHover = $0 })
-        .task(id: model.session.sources.map(\.id)) { await loadWaveforms() }
+        .task(id: waveformRequest) { await loadWaveforms(for: waveformRequest) }
 
         let dialogs = editorSurface
+        .onReceive(NotificationCenter.default.publisher(for: .beatBlocksSplitAtPlayhead)) { _ in
+            splitAtPlayhead()
+        }
         .onReceive(ticker) { _ in
             model.tick()
-            if mode == .source, sourceAuditioning, let elapsed = model.sourcePreviewElapsed {
+            if mode == .multitrack, model.timelinePlaying {
+                updatePlaybackEditContext()
+                if multitrackPlaybackFollow != .off, timelineZoomRenderFocus == nil,
+                   dragPreview == nil, edgePreview == nil, gainPreview == nil, joinPreview == nil, marquee == nil,
+                   let focus = multitrackPlaybackFollow.focus(at: model.playhead, viewport: visibleRange,
+                                                               documentDuration: timelineExtent + 12) {
+                    timelineFocus = focus
+                }
+            } else if mode == .source, sourceAuditioning, model.seratoPreviewURL == nil,
+                      let elapsed = model.sourcePreviewElapsed {
                 sourceCursor = elapsed
             }
         }
@@ -341,15 +475,25 @@ private struct Editor: View {
 
     private var topBar: some View {
         HStack(spacing: 13) {
-            Image(systemName: "waveform.path")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 37, height: 37)
-                .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-                .accessibilityHidden(true)
+            Group {
+                if let productIcon {
+                    Image(nsImage: productIcon)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Image(systemName: "waveform.path")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                }
+            }
+            .frame(width: 37, height: 37)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: productName).font(.system(size: 17, weight: .bold))
-                Text((model.file?.deletingPathExtension().lastPathComponent ?? AppText.label("未命名 Session"))
+                Text((model.file?.deletingPathExtension().lastPathComponent ?? model.importedAuditionSessionName
+                      ?? AppText.label("未命名 Session"))
                      + (model.dirty ? " •" : ""))
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(textSoft)
                     .lineLimit(1)
@@ -358,11 +502,17 @@ private struct Editor: View {
             Picker("工作區", selection: $mode) {
                 Text("單曲").tag(WorkspaceMode.source)
                 Text("多軌剪輯").tag(WorkspaceMode.multitrack)
-                Text("編曲").tag(WorkspaceMode.arrangement)
+                if BuildEdition.isPro {
+                    Text("編曲").tag(WorkspaceMode.arrangement)
+                }
+                Text("混音器").tag(WorkspaceMode.mixer)
+                if BuildEdition.isPro {
+                    Text("調音").tag(WorkspaceMode.mastering)
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 222)
+            .frame(width: BuildEdition.isPro ? 370 : 250)
             .accessibilityLabel("工作區")
             Spacer(minLength: 12)
             Button("輸出", systemImage: "arrow.up.right", action: model.export)
@@ -383,6 +533,10 @@ private struct Editor: View {
         VStack(spacing: 0) {
             toolBar
             Divider()
+            if let grid = musicalGrid {
+                musicalControls(grid)
+                Divider()
+            }
             overview
             Divider()
             timeline
@@ -396,7 +550,7 @@ private struct Editor: View {
             transport
             Divider()
             HStack(spacing: 0) {
-                MixLevels(levels: model.outputLevels)
+                PlaybackMixLevels(meters: model.playbackMeters)
                 Button("Main Out", systemImage: "slider.horizontal.3") { masterOpen.toggle() }
                     .buttonStyle(EditorButton(primary: model.session.masterEffect?.bypassed == false))
                     .help("選擇並設定主輸出 Audio Unit")
@@ -423,13 +577,17 @@ private struct Editor: View {
         return min(limits.lowerBound, fittedTimelineScale ?? limits.lowerBound)...limits.upperBound
     }
 
-    private var timelineZoomAnchor: TimelineFocus { visibleRange.zoomFocus(near: model.playhead) }
+    private var timelineZoomAnchor: TimelineFocus {
+        timelineZoomRenderFocus ?? visibleRange.zoomFocus(near: model.playhead)
+    }
 
     private func setZoom(_ requested: Double, at anchor: TimelineFocus) {
         let proposed = min(zoomLimits.upperBound, max(zoomLimits.lowerBound, requested))
         guard proposed.isFinite, anchor.time.isFinite else { return }
         scale = proposed
-        timelineFocus = TimelineFocus(time: anchor.time, scale: proposed, viewportFraction: anchor.viewportFraction)
+        let focus = TimelineFocus(time: anchor.time, scale: proposed, viewportFraction: anchor.viewportFraction)
+        timelineFocus = focus
+        timelineZoomRenderFocus = focus
     }
 
     private func fitTimeline() {
@@ -486,9 +644,12 @@ private struct Editor: View {
     private var overview: some View {
         let usable = max(1, timelineViewport.width - trackHeaderWidth)
         let duration = max(usable / scale, timelineExtent + 12)
-        return TimelineOverview(tracks: model.session.tracks, duration: duration,
-                                playhead: model.playhead, viewport: visibleRange,
-                                onNavigate: { timelineFocus = TimelineFocus(time: $0) },
+        return TimelineOverview(tracks: model.session.tracks, duration: duration, running: model.timelinePlaying,
+                                playhead: { model.playhead }, viewport: visibleRange,
+                                onNavigate: {
+                                    timelineZoomRenderFocus = nil
+                                    timelineFocus = TimelineFocus(time: $0)
+                                },
                                 onResize: { center, duration in
                                     guard duration.isFinite, duration > 0 else { return }
                                     setZoom(usable / duration, at: TimelineFocus(time: center))
@@ -505,16 +666,21 @@ private struct Editor: View {
             }
             snapButton
             Button("音量線", systemImage: "chart.xyaxis.line", action: toggleGainLineEditing)
-                .buttonStyle(EditorButton(primary: showClipGainLine))
-                .accessibilityAddTraits(showClipGainLine ? .isSelected : [])
-                .help("\(AppText.label(showClipGainLine && tool == .pointer ? "隱藏音量線" : "顯示並編輯音量線"))  [E]")
+                .buttonStyle(EditorButton(primary: gainLineVisible))
+                .accessibilityAddTraits(gainLineVisible ? .isSelected : [])
+                .help("\(AppText.label(gainLineVisible && tool == .pointer ? "隱藏音量線" : "顯示並編輯音量線"))  [E]")
             Button(action: togglePanLineEditing) {
                 Text(verbatim: "LR").monospacedDigit()
             }
-            .buttonStyle(EditorButton(primary: showClipPanLine))
+            .buttonStyle(EditorButton(primary: panLineVisible))
             .accessibilityLabel("左右聲道平衡線")
-            .accessibilityAddTraits(showClipPanLine ? .isSelected : [])
-            .help(showClipPanLine && tool == .pointer ? "隱藏左右聲道平衡線" : "顯示並編輯左右聲道平衡")
+            .accessibilityAddTraits(panLineVisible ? .isSelected : [])
+            .help(panLineVisible && tool == .pointer ? "隱藏左右聲道平衡線" : "顯示並編輯左右聲道平衡")
+            Button("拍格", systemImage: "metronome.fill", action: toggleMusicalTimeline)
+            .buttonStyle(EditorButton(primary: musicalTimeline))
+            .accessibilityLabel("拍格與自動化模式")
+            .accessibilityAddTraits(musicalTimeline ? .isSelected : [])
+            .help(musicalTimeline ? "切回秒數剪輯" : "切換到拍格與自動化模式")
             Spacer(minLength: 0)
             Toggle("疑似跑拍警告", isOn: $timingAlertsEnabled)
                 .toggleStyle(.checkbox)
@@ -527,68 +693,191 @@ private struct Editor: View {
     }
 
     private func toggleGainLineEditing() {
-        if showClipGainLine && tool == .pointer {
-            showClipGainLine = false
-        } else {
-            tool = .pointer
-            showClipGainLine = true
-        }
+        let visible = !gainLineVisible || tool != .pointer
+        if visible { tool = .pointer }
+        if musicalTimeline { musicalGainLine = visible }
+        else { showClipGainLine = visible }
+    }
+
+    private func activateArrangementPad(_ index: Int) {
+        guard model.busy == nil, (0..<ArrangementProject.padCount).contains(index) else { return }
+        arrangementSelection.pad = index
+        guard let sample = model.arrangement.pads[index] else { return }
+        arrangementSelection.rangeSourceID = sample.sourceID
+        model.sourceID = sample.sourceID
+        arrangementSelection.sampleStart = sample.start
+        arrangementSelection.sampleEnd = sample.end
+        model.previewArrangementPad(index)
     }
 
     private func togglePanLineEditing() {
-        if showClipPanLine && tool == .pointer {
-            showClipPanLine = false
-        } else {
+        let visible = !panLineVisible || tool != .pointer
+        if visible { tool = .pointer }
+        if musicalTimeline { musicalPanLine = visible }
+        else { showClipPanLine = visible }
+    }
+
+    private func toggleMusicalTimeline() {
+        musicalTimeline.toggle()
+        if musicalTimeline {
             tool = .pointer
-            showClipPanLine = true
+            if musicalReference == nil { musicalReference = referenceBeatGrid }
         }
+    }
+
+    private var referenceBeatGrid: TimelineMusicalGrid? {
+        model.selectedClip.flatMap(beatGrid(for:))
+            ?? model.session.tracks.lazy.flatMap(\.clips).compactMap { beatGrid(for: $0) }.first
+    }
+
+    private func beatGrid(for clip: TimelineClip) -> TimelineMusicalGrid? {
+        guard let source = model.media(clip.source), let bpm = source.bpm else { return nil }
+        let tempo = bpm * clip.rate
+        guard (20...800).contains(tempo) else { return nil }
+        let origin = clip.position + (source.firstBeat - clip.start) / clip.rate
+        let bar = 240 / tempo
+        let phase = origin - floor(origin / bar) * bar
+        return TimelineMusicalGrid(bpm: tempo, origin: phase)
+    }
+
+    private var activeMusicalSnap: TimelineMusicalGrid? {
+        guard model.beatSnap, !(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option)
+        else { return nil }
+        return musicalGrid
+    }
+
+    private var placementSnapTolerance: Double { musicalTimeline ? 0 : snapTolerance }
+    private var edgeSnapTolerance: Double { musicalTimeline ? 0 : trimSnapTolerance }
+
+    private func snapMusicalTime(_ time: Double, in range: ClosedRange<Double> = 0...3600) -> Double {
+        activeMusicalSnap?.snap(time, division: musicalSnapDivision, in: range) ?? time
+    }
+
+    private func snapAutomationTime(_ time: Double, in clip: TimelineClip) -> Double {
+        activeMusicalSnap?.sourceTime(time, clipStart: clip.start, clipPosition: clip.position, rate: clip.rate,
+                                      division: musicalSnapDivision, within: clip.start...clip.end) ?? time
+    }
+
+    private func musicalControls(_ grid: TimelineMusicalGrid) -> some View {
+        HStack(spacing: 8) {
+            Text("小節／拍")
+                .font(.system(size: 11, weight: .semibold))
+            DJTempoField(bpm: grid.bpm, range: 20...800, tint: accent,
+                         font: .system(size: 12, weight: .semibold, design: .monospaced),
+                         fieldHeight: 23) { bpm in
+                let bar = 240 / bpm
+                musicalReference = TimelineMusicalGrid(bpm: bpm, origin: grid.origin.truncatingRemainder(dividingBy: bar))
+            }
+            .frame(width: 61)
+            Text("BPM").font(.system(size: 10)).foregroundStyle(textSoft)
+            Button("取所選方塊拍格", systemImage: "waveform.path") {
+                musicalReference = model.selectedClip.flatMap(beatGrid(for:))
+            }
+            .disabled(model.selectedClip.flatMap(beatGrid(for:)) == nil)
+            .help("從所選方塊取得 BPM 和第一拍")
+            Spacer(minLength: 4)
+            Picker("吸附單位", selection: $musicalSnapDivision) {
+                ForEach(MusicalSnapDivision.allCases, id: \.self) { division in
+                    Text(AppText.label(division.title)).tag(division)
+                }
+            }
+            .fixedSize()
+            .disabled(!model.beatSnap)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 8)
+        .frame(height: 32)
+        .background(panelColor)
     }
 
     private var sourceWorkstation: some View {
         VStack(spacing: 0) {
             SourceWorkspace(model: model, envelope: model.sourceID.flatMap { waveforms[$0] },
                             cursor: sourceCursor, focus: sourceFocus, zoomRequest: sourceZoomRequest, onSeek: seekSource,
+                            onRewind: {
+                                seekSource(0)
+                                sourceFocus = TimelineFocus(time: 0)
+                            }, onTogglePlayback: toggleSourcePlayback, onMark: markSource,
                             showDJControls: $sourceDJControlsVisible,
                             djSettings: activeSourceDJSettings, isOriginal: sourceOriginal,
                             onOriginal: { original in
                                 guard sourceOriginal != original else { return }
                                 sourceOriginal = original
                                 refreshSourceAudition()
-                            }, onDJChange: { settings in
-                                guard let id = model.sourceID, activeSourceDJSettings != settings else { return }
-                                sourceDJSettings[id] = settings
-                                if !sourceOriginal { refreshSourceAudition() }
+                            }, onDJChange: updateSourceAuditionSettings,
+                            onOpenMastering: {
+                                guard BuildEdition.isPro else { return }
+                                setMasteringScope(.singleSong)
+                                mode = .mastering
                             })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            HStack(spacing: 10) {
-                Button("回到原曲開頭", systemImage: "backward.end.fill") {
-                    seekSource(0)
-                    sourceFocus = TimelineFocus(time: 0)
+            PlaybackMixLevels(meters: model.playbackMeters)
+        }
+    }
+
+    private var isSingleSongMastering: Bool { mode == .mastering && masteringScope == .singleSong }
+
+    private var masteringWorkstation: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("調音範圍", selection: Binding(get: { masteringScope }, set: setMasteringScope)) {
+                    Text("單曲調音").tag(MasteringScope.singleSong)
+                    Text("總輸出調音").tag(MasteringScope.mainOut)
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(EditorButton())
-                Button(AppText.label(model.playing ? "暫停原曲" : "播放原曲"),
-                       systemImage: model.playing ? "pause.fill" : "play.fill", action: toggleSourcePlayback)
-                    .buttonStyle(EditorButton(primary: true))
-                Text(formatTime(sourceCursor, precise: true))
-                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                Spacer(minLength: 2)
-                Button("加歌曲標記", systemImage: "bookmark", action: markSource)
-                    .buttonStyle(EditorButton())
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("調音範圍")
+                .disabled(model.busy != nil)
+                Spacer()
             }
-            .disabled(model.selectedSource == nil || model.busy != nil)
-            .padding(.horizontal, 12)
-            .frame(height: 55)
+            .padding(.horizontal, 18)
+            .frame(height: 39)
             .background(panelColor)
             Divider()
-            MixLevels(levels: model.outputLevels)
+
+            if masteringScope == .mainOut {
+                MasteringWorkspace(model: model)
+            } else {
+                SingleSongMasteringWorkspace(model: model, settings: activeSourceDJSettings.mastering,
+                                             auditionSettings: sourcePlaybackSettings,
+                                             bypassed: Binding(get: { sourceMasteringBypassed },
+                                                               set: setSourceMasteringBypassed),
+                                             ownsAudition: sourceAuditioning,
+                                             cursor: sourceCursor,
+                                             onSeek: seekSource, onPlayback: toggleSourcePlayback) { mastering in
+                    var settings = activeSourceDJSettings
+                    settings.mastering = mastering
+                    if !mastering.isActive { sourceMasteringBypassed = false }
+                    updateSourceAuditionSettings(settings)
+                }
+            }
         }
+    }
+
+    private func setMasteringScope(_ scope: MasteringScope) {
+        guard scope != masteringScope, model.busy == nil else { return }
+        if sourceAuditioning, model.seratoPreviewURL == nil, let elapsed = model.sourcePreviewElapsed {
+            sourceCursor = elapsed
+        }
+        model.stop()
+        sourceAuditioning = false
+        masteringScope = scope
+        if scope == .singleSong, model.selectedSource == nil {
+            model.sourceID = model.session.sources.first?.id
+        }
+    }
+
+    private func setSourceMasteringBypassed(_ bypassed: Bool) {
+        guard bypassed != sourceMasteringBypassed, model.busy == nil else { return }
+        sourceMasteringBypassed = bypassed
+        refreshSourceAudition()
     }
 
     private func toggleSourcePlayback() {
         guard let source = model.selectedSource else { return }
-        if sourceAuditioning, model.previewingSource {
+        if sourceAuditioning, model.previewingSource, model.seratoPreviewURL == nil {
             model.togglePlayback()
         } else {
             if sourceCursor >= source.duration - 0.001 { sourceCursor = 0 }
@@ -600,20 +889,45 @@ private struct Editor: View {
         model.sourceID.flatMap { sourceDJSettings[$0] } ?? SourceAuditionSettings()
     }
 
+    private var sourcePlaybackSettings: SourceAuditionSettings {
+        if sourceOriginal && !isSingleSongMastering { return SourceAuditionSettings() }
+        let settings = activeSourceDJSettings
+        var playback = settings
+        if !sourceDJControlsVisible {
+            playback = SourceAuditionSettings(continuousFX: settings.continuousFX,
+                                              insertEffect: settings.insertEffect, mastering: settings.mastering)
+        }
+        if isSingleSongMastering && sourceMasteringBypassed { playback.mastering = MasteringSettings() }
+        return playback
+    }
+
+    private func updateSourceAuditionSettings(_ settings: SourceAuditionSettings) {
+        let before = activeSourceDJSettings
+        guard let id = model.sourceID, before != settings else { return }
+        sourceDJSettings[id] = settings
+        if before.continuousFX != settings.continuousFX || before.insertEffect != settings.insertEffect
+            || before.mastering != settings.mastering {
+            sourceOriginal = false
+        }
+        if !sourceOriginal { refreshSourceAudition() }
+    }
+
     private func startSourceAudition(_ id: UUID) {
         sourceAuditioning = true
-        if sourceDJControlsVisible && !sourceOriginal {
-            model.playAdjustedSource(id, at: sourceCursor, settings: activeSourceDJSettings)
-        } else {
-            model.playOriginalSource(id, at: sourceCursor)
-        }
+        model.playAdjustedSource(id, at: sourceCursor, settings: sourcePlaybackSettings,
+                                 captureMasteringMonitor: isSingleSongMastering)
     }
 
     private func refreshSourceAudition() {
-        guard mode == .source, sourceAuditioning, let id = model.sourceID else { return }
+        guard mode == .source || isSingleSongMastering, sourceAuditioning,
+              model.seratoPreviewURL == nil, let id = model.sourceID else { return }
         if let elapsed = model.sourcePreviewElapsed { sourceCursor = elapsed }
         if model.playing && model.previewingSource {
-            startSourceAudition(id)
+            if let stem = model.sourceStemPreview {
+                model.playSourceStem(stem, at: sourceCursor, settings: sourcePlaybackSettings)
+            } else {
+                startSourceAudition(id)
+            }
         } else {
             model.stop()
             sourceAuditioning = false
@@ -623,7 +937,13 @@ private struct Editor: View {
     private func seekSource(_ seconds: Double) {
         guard let source = model.selectedSource, seconds.isFinite else { return }
         sourceCursor = min(source.duration, max(0, seconds))
-        if sourceAuditioning { model.seekSourcePreview(sourceCursor) }
+        guard sourceAuditioning, model.seratoPreviewURL == nil else { return }
+        if let stem = model.sourceStemPreview, !stem.range.contains(sourceCursor) {
+            model.stop()
+            sourceAuditioning = false
+        } else {
+            model.seekSourcePreview(sourceCursor)
+        }
     }
 
     private func markSource() {
@@ -636,13 +956,20 @@ private struct Editor: View {
     }
 
     private func toggleWorkspacePlayback() {
-        if mode == .arrangement {
+        switch mode {
+        case .arrangement:
             if model.previewingSource { model.togglePlayback() }
-        } else { toggleSourcePlayback() }
+        case .mastering where isSingleSongMastering:
+            toggleSourcePlayback()
+        case .mixer, .mastering:
+            if model.session.duration > 0 { model.play() }
+        case .source, .multitrack:
+            toggleSourcePlayback()
+        }
     }
 
     private var currentSourcePosition: Double {
-        sourceAuditioning ? (model.sourcePreviewElapsed ?? sourceCursor) : sourceCursor
+        sourceAuditioning && model.seratoPreviewURL == nil ? (model.sourcePreviewElapsed ?? sourceCursor) : sourceCursor
     }
 
     private func seekFromShortcut(_ target: Double?) -> Bool {
@@ -679,7 +1006,7 @@ private struct Editor: View {
             } else { model.addMarker() }
         case .split:
             guard !sourceMode, model.selectedClip != nil else { return false }
-            model.splitAtPlayhead()
+            splitAtPlayhead()
         case .play:
             if sourceMode {
                 guard model.selectedSource != nil else { return false }
@@ -804,7 +1131,8 @@ private struct Editor: View {
         .buttonStyle(EditorButton(primary: model.beatSnap))
         .accessibilityAddTraits(model.beatSnap ? .isSelected : [])
         .accessibilityLabel("拍點吸附（S）")
-        .help("按 S 切換。靠近第一拍、拍點、標記或方塊邊緣時吸附。")
+        .help(musicalTimeline ? "按 S 切換拍格吸附，按住 Option 暫時取消。"
+              : "按 S 切換。靠近第一拍、拍點、標記或方塊邊緣時吸附。")
     }
 
     private func snapBadge(_ guide: TimelineSnapGuide, near point: CGPoint) -> some View {
@@ -845,13 +1173,17 @@ private struct Editor: View {
             .disabled(model.session.duration <= 0 || model.busy != nil)
             .help("播放或暫停編排（空白鍵）")
             .accessibilityLabel(AppText.label(model.playing && !model.previewingSource ? "暫停編排" : "播放編排"))
-            Text(verbatim: scale >= 10_000
-                 ? TimelineTickScale(pointsPerSecond: scale).label(at: model.playhead, minimumFractionDigits: 6)
-                 : formatTime(model.playhead, precise: true))
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 3)
+            PlaybackLoopButton(model: model)
+            TimelineView(.animation(minimumInterval: 0.05, paused: !model.timelinePlaying)) { _ in
+                let position = model.playhead
+                Text(verbatim: scale >= 10_000
+                     ? TimelineTickScale(pointsPerSecond: scale).label(at: position, minimumFractionDigits: 6)
+                     : formatTime(position, precise: true))
+                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 3)
+            }
             Spacer(minLength: 3).layoutPriority(-1)
             zoomControl
             waveformHeightControl
@@ -866,9 +1198,13 @@ private struct Editor: View {
             Image(systemName: "waveform.path")
                 .foregroundStyle(textSoft)
                 .accessibilityHidden(true)
-            Slider(value: $trackHeight, in: trackHeightLimits)
-                .frame(width: 72)
+            Slider(value: Binding(
+                get: { TimelineZoom.sliderFraction(for: trackHeight, in: trackHeightLimits) },
+                set: { trackHeight = TimelineZoom.scale(forSliderFraction: $0, in: trackHeightLimits) }
+            ), in: 0...1)
+                .frame(width: 88)
                 .accessibilityLabel("波形高度")
+                .accessibilityValue(Text(verbatim: String(format: "%.0f pt", trackHeight)))
         }
         .help("調整波形高度，也可在音軌名稱區滾動滑鼠滾輪")
     }
@@ -878,8 +1214,10 @@ private struct Editor: View {
             let viewportWidth = max(1, geometry.size.width - trackHeaderWidth)
             let documentDuration = timelineExtent + 12
             let width = max(viewportWidth, documentDuration * scale)
-            let plot = visiblePlot(width: width, viewportWidth: viewportWidth)
-            let ticks = TimelineTickScale(pointsPerSecond: scale)
+            let plots = TimelineDrawingPlot.visible(in: width, viewportWidth: viewportWidth, scale: scale,
+                                                     measured: visibleRange, focus: timelineZoomRenderFocus)
+            let ticks = TimelineTickScale(pointsPerSecond: scale, musicalGrid: musicalGrid,
+                                          division: musicalSnapDivision)
             let snapGuide = model.beatSnap ? dragPreview?.destination?.guide : nil
             ScrollView(.vertical) {
                 HStack(alignment: .top, spacing: 0) {
@@ -896,9 +1234,9 @@ private struct Editor: View {
                     }
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ruler(plot, ticks: ticks, snapGuide: snapGuide)
+                            ruler(plots, ticks: ticks, snapGuide: snapGuide)
                             ForEach(model.session.tracks) { track in
-                                trackTimeline(track, width: width, plot: plot, ticks: ticks, snapGuide: snapGuide)
+                                trackTimeline(track, width: width, plots: plots, ticks: ticks, snapGuide: snapGuide)
                             }
                             if model.session.duration == 0 {
                                 Label("把音檔拖到音軌，自動分析並切段", systemImage: "waveform.path")
@@ -909,6 +1247,11 @@ private struct Editor: View {
                         }
                         .frame(width: width, alignment: .topLeading)
                         .frame(minHeight: max(0, geometry.size.height - 12), alignment: .topLeading)
+                        .overlay(alignment: .topLeading) {
+                            TimelinePlaybackCursor(running: model.timelinePlaying, position: { model.playhead },
+                                                   scale: scale, plots: plots,
+                                                   height: 34 + laneHeight * Double(model.session.tracks.count))
+                        }
                         .background {
                             Rectangle().fill(Color.clear)
                                 .contentShape(Rectangle())
@@ -916,7 +1259,8 @@ private struct Editor: View {
                         }
                         .timelineWheelZoom(scale: $scale, limits: zoomLimits, focus: timelineFocus,
                                            documentWidth: { max(viewportWidth, documentDuration * $0) },
-                                           onViewportChange: { visibleRange = $0 })
+                                           onZoom: { timelineZoomRenderFocus = $0 },
+                                           onViewportChange: { updateTimelineViewport($0, documentDuration: documentDuration) })
                     }
                 }
                 .padding(.bottom, 12)
@@ -930,40 +1274,43 @@ private struct Editor: View {
         }
     }
 
-    private func visiblePlot(width: Double, viewportWidth: Double) -> ClosedRange<Double> {
-        let measuredScale = visibleRange.pointsPerSecond > 0 ? visibleRange.pointsPerSecond : scale
-        let left = visibleRange.duration > 0 ? min(max(0, visibleRange.start * measuredScale), width - viewportWidth) : 0
-        return max(0, floor(left - 48))...min(width, ceil(left + viewportWidth + 48))
+    private func updateTimelineViewport(_ report: TimelineVisibleRange, documentDuration: Double) {
+        visibleRange = report
+        guard let focus = timelineZoomRenderFocus, focus.scale == report.pointsPerSecond else { return }
+        let scale = report.pointsPerSecond
+        let viewportWidth = report.duration * scale
+        let expected = focus.offset(at: scale, viewportWidth: viewportWidth,
+                                    documentWidth: max(viewportWidth, documentDuration * scale))
+        if abs(report.start * scale - expected) <= 2 { timelineZoomRenderFocus = nil }
     }
 
-    private func ruler(_ plot: ClosedRange<Double>, ticks: TimelineTickScale, snapGuide: TimelineSnapGuide?) -> some View {
-        return ZStack(alignment: .topLeading) {
+    private func ruler(_ plots: [TimelineDrawingPlot], ticks: TimelineTickScale, snapGuide: TimelineSnapGuide?) -> some View {
+        ZStack(alignment: .topLeading) {
             Rectangle().fill(panelColor)
                 .contentShape(Rectangle())
-                .gesture(SpatialTapGesture().onEnded { model.seek($0.location.x / scale) })
-            ZStack(alignment: .topLeading) {
-                TimelineGrid(plot: plot, scale: scale, ticks: ticks, isRuler: true)
-                ForEach(timelineTickIndices(in: plot, spacing: ticks.majorInterval * scale), id: \.self) { index in
-                    let time = Double(index) * ticks.majorInterval
-                    Text(verbatim: ticks.label(at: time))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(textSoft)
-                        .offset(x: time * scale - plot.lowerBound + 3, y: 5)
+                .gesture(SpatialTapGesture().onEnded { model.seek(snapMusicalTime($0.location.x / scale)) })
+            ForEach(plots) { region in
+                let plot = region.bounds
+                ZStack(alignment: .topLeading) {
+                    TimelineGrid(plot: plot, scale: scale, ticks: ticks, isRuler: true)
+                    ForEach(timelineTickIndices(in: plot, spacing: ticks.majorInterval * scale,
+                                               origin: ticks.origin * scale), id: \.self) { index in
+                        let time = ticks.origin + Double(index) * ticks.majorInterval
+                        Text(verbatim: ticks.label(at: time))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(textSoft)
+                            .offset(x: time * scale - plot.lowerBound + 3, y: 5)
+                    }
                 }
-            }
-            .frame(width: plot.upperBound - plot.lowerBound, height: 34, alignment: .topLeading)
-            .offset(x: plot.lowerBound)
-            .allowsHitTesting(false)
-            TimelineMarkers(markers: markers(in: plot), scale: scale, offset: -plot.lowerBound,
-                            onSelect: { model.seek($0.time) }, onRemove: model.removeMarker)
                 .frame(width: plot.upperBound - plot.lowerBound, height: 34, alignment: .topLeading)
                 .offset(x: plot.lowerBound)
-            if plot.contains(model.playhead * scale) {
-                Rectangle().fill(accent).frame(width: 2, height: 34)
-                    .offset(x: model.playhead * scale)
-                    .allowsHitTesting(false)
+                .allowsHitTesting(false)
+                TimelineMarkers(markers: markers(in: plot), scale: scale, offset: -plot.lowerBound,
+                                onSelect: { model.seek($0.time) }, onRemove: model.removeMarker)
+                    .frame(width: plot.upperBound - plot.lowerBound, height: 34, alignment: .topLeading)
+                    .offset(x: plot.lowerBound)
             }
-            if let snapGuide, plot.contains(snapGuide.time * scale) {
+            if let snapGuide, plots.contains(where: { $0.bounds.contains(snapGuide.time * scale) }) {
                 Rectangle().fill(.cyan).frame(width: 2, height: 34)
                     .offset(x: snapGuide.time * scale)
                     .allowsHitTesting(false)
@@ -1082,9 +1429,15 @@ private struct Editor: View {
             VStack(alignment: .leading, spacing: 3) {
                 trackName(track)
                 trackAuditionButtons(track)
-                Text("音量 \(Int((track.volume * 100).rounded()))%")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(textSoft)
+                HStack(spacing: 4) {
+                    Text("音量").font(.system(size: 10)).foregroundStyle(textSoft)
+                    TrackVolumeField(volume: track.volume, tint: color(for: track), fieldHeight: 17,
+                                     font: .system(size: 10, weight: .medium, design: .monospaced)) {
+                        model.setTrackDJVolume($0, on: track.id)
+                    }
+                    .frame(width: 55)
+                    .disabled(model.busy != nil)
+                }
                 trackEffectSlot(track)
                 if laneHeight >= 99 {
                     Text(AppText.label(track.automatic ? "自動接續" : "自由放置"))
@@ -1092,7 +1445,7 @@ private struct Editor: View {
                         .lineLimit(1)
                 }
             }
-            TrackLevelMeter(levels: model.trackOutputLevels[track.id] ?? [])
+            PlaybackTrackLevelMeter(meters: model.playbackMeters, trackID: track.id)
                 .padding(.vertical, 10)
         }
     }
@@ -1100,8 +1453,11 @@ private struct Editor: View {
     private func djTrackHeader(_ track: TrackLane) -> some View {
         let selectedOnTrack = track.clips.filter { model.selectedClipIDs.contains($0.id) }
         let sourcesOnTrack = Set(track.clips.map(\.source))
+        let clipUnderPlayhead = model.timelinePlaying
+            ? track.clips.first { $0.id == playbackEditContext.djClips[track.id] }
+            : track.clips.last { $0.position <= model.playhead && model.playhead < $0.finish }
         let deckClip = selectedOnTrack.first { $0.id == model.clipID } ?? selectedOnTrack.first
-            ?? track.clips.last { $0.position <= model.playhead && model.playhead < $0.finish }
+            ?? clipUnderPlayhead
             ?? (sourcesOnTrack.count == 1 ? track.clips.first : nil)
         let bpm = deckClip.flatMap { model.effectiveBPM(for: $0) }
         let deckSource = deckClip.flatMap { model.media($0.source) }
@@ -1137,7 +1493,7 @@ private struct Editor: View {
                 trackAuditionButtons(track, djMode: true)
             }
             TrackDJControls(
-                mixer: track.djMixer, volume: track.volume, levels: model.trackOutputLevels[track.id] ?? [],
+                mixer: track.djMixer, volume: track.volume, meters: model.playbackMeters, trackID: track.id,
                 bpm: bpm, originalBPM: originalBPM, clip: deckClip, referenceBPM: referenceBPM,
                 height: laneHeight - 2 * (buttonHeight + spacing + verticalPadding),
                 width: trackHeaderWidth - 18, sourceName: deckSource?.label,
@@ -1161,6 +1517,28 @@ private struct Editor: View {
             trackEffectSlot(track, height: buttonHeight)
         }
         .padding(.vertical, verticalPadding)
+    }
+
+    private func updatePlaybackEditContext() {
+        let position = model.playhead
+        var context = PlaybackEditContext()
+        if let clip = model.selectedClip {
+            context.canEditSelectedClip = position > clip.position && position < clip.finish
+        }
+        if showDJTrackControls {
+            for track in model.session.tracks {
+                context.djClips[track.id] = track.clips.last {
+                    $0.position <= position && position < $0.finish
+                }?.id
+            }
+        }
+        if context != playbackEditContext { playbackEditContext = context }
+    }
+
+    private func canEditAtPlayhead(_ clip: TimelineClip) -> Bool {
+        if model.timelinePlaying, model.clipID == clip.id { return playbackEditContext.canEditSelectedClip }
+        let time = model.playhead
+        return time > clip.position && time < clip.finish
     }
 
     private func trackEffectSlot(_ track: TrackLane, height: Double = 16) -> some View {
@@ -1214,65 +1592,25 @@ private struct Editor: View {
         .disabled(model.busy != nil)
     }
 
-    private func trackTimeline(_ track: TrackLane, width: Double, plot: ClosedRange<Double>,
+    private func trackTimeline(_ track: TrackLane, width: Double, plots: [TimelineDrawingPlot],
                                ticks: TimelineTickScale, snapGuide: TimelineSnapGuide?) -> some View {
         let placements = dragPreview?.destination?.placements ?? []
         let receiving = placements.contains { $0.trackID == track.id }
-        let drawableClips = track.clips.compactMap { clip -> TimelineDrawableClip? in
-            let visible = adjustedClip(clip)
-            guard let slice = TimelineDrawingSlice(start: visible.position * scale,
-                width: max(5, visible.duration * scale), plot: plot) else { return nil }
-            return TimelineDrawableClip(original: clip, visible: visible, slice: slice)
-        }
         return ZStack(alignment: .topLeading) {
             Rectangle().fill(model.trackID == track.id ? trackColor : canvasColor)
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { value in
                     guard model.busy == nil else { return }
                     model.select(nil, track: track.id)
-                    model.seek(value.location.x / scale)
+                    model.seek(snapMusicalTime(value.location.x / scale))
                 })
                 .simultaneousGesture(marqueeGesture)
                 .contextMenu { laneContextMenu(track) }
             if receiving { Rectangle().fill(accent.opacity(0.055)).allowsHitTesting(false) }
-            TimelineGrid(plot: plot, scale: scale, ticks: ticks)
-                .frame(width: plot.upperBound - plot.lowerBound)
-                .offset(x: plot.lowerBound)
-                .allowsHitTesting(false)
-            ForEach(markers(in: plot)) { marker in
-                Rectangle().fill(Color.orange.opacity(0.28)).frame(width: 1)
-                    .offset(x: marker.time * scale)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            ForEach(plots) { region in
+                trackTimelineContent(track, plot: region.bounds, ticks: ticks, placements: placements)
             }
-            ForEach(drawableClips) { item in
-                timelineBlock(item.original, showing: item.visible, track: track, slice: item.slice)
-                    .offset(x: item.slice.origin, y: 6)
-                    .opacity(placements.contains { $0.clip.id == item.id } ? 0.28 : 1)
-            }
-            ForEach(timingAlertsEnabled ? model.timingWarnings(in: track) : []) { warning in
-                if plot.contains(warning.time * scale) {
-                    Rectangle().fill(Color.orange.opacity(0.85)).frame(width: 1.5, height: laneHeight - 9)
-                        .offset(x: warning.time * scale, y: 4)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            ForEach(placements.filter { $0.trackID == track.id }) { placement in
-                if let slice = TimelineDrawingSlice(start: placement.clip.position * scale,
-                    width: max(5, placement.clip.duration * scale), plot: plot) {
-                    dropGhost(placement.clip, tint: color(for: track), slice: slice)
-                        .allowsHitTesting(false)
-                        .offset(x: slice.origin, y: 6)
-                }
-            }
-            crossfades(in: track, placements: placements, plot: plot)
-            if plot.contains(model.playhead * scale) {
-                Rectangle().fill(accent.opacity(0.85)).frame(width: 1.5, height: laneHeight)
-                    .offset(x: model.playhead * scale)
-                    .allowsHitTesting(false)
-            }
-            if let snapGuide, plot.contains(snapGuide.time * scale) {
+            if let snapGuide, plots.contains(where: { $0.bounds.contains(snapGuide.time * scale) }) {
                 Rectangle().fill(.cyan.opacity(0.85)).frame(width: 2, height: laneHeight)
                     .shadow(color: .cyan.opacity(0.6), radius: 4)
                     .offset(x: snapGuide.time * scale)
@@ -1289,6 +1627,51 @@ private struct Editor: View {
                                        value: [track.id: geometry.frame(in: .named("editor-surface"))])
             }
         }
+    }
+
+    @ViewBuilder
+    private func trackTimelineContent(_ track: TrackLane, plot: ClosedRange<Double>, ticks: TimelineTickScale,
+                                      placements: [TimelineClipPlacement]) -> some View {
+        let drawableClips = track.clips.compactMap { clip -> TimelineDrawableClip? in
+            let visible = adjustedClip(clip)
+            guard let slice = TimelineDrawingSlice(start: visible.position * scale,
+                width: max(5, visible.duration * scale), plot: plot) else { return nil }
+            return TimelineDrawableClip(original: clip, visible: visible, slice: slice)
+        }
+        if musicalTimeline {
+            TimelineGrid(plot: plot, scale: scale, ticks: ticks)
+                .frame(width: plot.upperBound - plot.lowerBound)
+                .offset(x: plot.lowerBound)
+                .allowsHitTesting(false)
+        }
+        ForEach(markers(in: plot)) { marker in
+            Rectangle().fill(Color.orange.opacity(0.28)).frame(width: 1)
+                .offset(x: marker.time * scale)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        ForEach(drawableClips) { item in
+            timelineBlock(item.original, showing: item.visible, track: track, slice: item.slice)
+                .offset(x: item.slice.origin, y: 6)
+                .opacity(placements.contains { $0.clip.id == item.id } ? 0.28 : 1)
+        }
+        ForEach(timingAlertsEnabled ? model.timingWarnings(in: track) : []) { warning in
+            if plot.contains(warning.time * scale) {
+                Rectangle().fill(Color.orange.opacity(0.85)).frame(width: 1.5, height: laneHeight - 9)
+                    .offset(x: warning.time * scale, y: 4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        ForEach(placements.filter { $0.trackID == track.id }) { placement in
+            if let slice = TimelineDrawingSlice(start: placement.clip.position * scale,
+                width: max(5, placement.clip.duration * scale), plot: plot) {
+                dropGhost(placement.clip, tint: color(for: track), slice: slice)
+                    .allowsHitTesting(false)
+                    .offset(x: slice.origin, y: 6)
+            }
+        }
+        crossfades(in: track, placements: placements, plot: plot)
     }
 
     private var marqueeGesture: some Gesture {
@@ -1376,12 +1759,12 @@ private struct Editor: View {
                 case .song:
                     if let source = model.media(id) {
                         model.dropSongs([URL(fileURLWithPath: source.path)], on: destination.track,
-                                        at: destination.pointerTime, snapTolerance: snapTolerance)
+                                        at: destination.pointerTime, snapTolerance: placementSnapTolerance)
                     }
                 case .segment:
-                    model.add(id, to: destination.track, at: destination.pointerTime, snapTolerance: snapTolerance)
+                    model.add(id, to: destination.track, at: destination.pointerTime, snapTolerance: placementSnapTolerance)
                 case .clip:
-                    model.move(id, to: destination.track, at: destination.pointerTime, snapTolerance: snapTolerance)
+                    model.move(id, to: destination.track, at: destination.pointerTime, snapTolerance: placementSnapTolerance)
                 }
             }
     }
@@ -1389,26 +1772,42 @@ private struct Editor: View {
     private func dropTarget(_ value: DragGesture.Value, id: UUID, kind: TimelineDragKind) -> DropDestination? {
         guard let (track, frame) = laneAt(value.location) else { return nil }
         var time = (value.location.x - frame.minX) / scale
+        var beatOffset = 0.0
         if kind == .clip,
            let origin = model.session.tracks.first(where: { $0.clips.contains { $0.id == id } }),
            let clip = origin.clips.first(where: { $0.id == id }),
            let originFrame = laneFrames[origin.id] {
             let grabOffset = (value.startLocation.x - originFrame.minX) / scale - clip.position
             time -= min(clip.duration, max(0, grabOffset))
+            if let firstBeat = model.firstBeatTime(in: clip) {
+                beatOffset = firstBeat - clip.position
+            }
+        } else if kind == .song, let firstBeat = model.media(id)?.firstBeat, firstBeat.isFinite, firstBeat >= 0 {
+            beatOffset = firstBeat
+        }
+        let musicalGuide: TimelineSnapGuide?
+        if let grid = activeMusicalSnap {
+            let placement = grid.clipPlacement(at: time, beatOffset: beatOffset, division: musicalSnapDivision)
+            time = placement.position
+            musicalGuide = TimelineSnapGuide(time: placement.beatTime, target: .beat)
+        } else {
+            musicalGuide = nil
         }
         if kind == .clip {
-            let preview = model.movePreviewWithSnap(id, to: track, at: time, snapTolerance: snapTolerance)
-            guard !preview.placements.isEmpty else { return nil }
-            return DropDestination(track: track, pointerTime: time, placements: preview.placements, guide: preview.guide)
+            let preview = model.movePreviewWithSnap(id, to: track, at: time, snapTolerance: placementSnapTolerance)
+            guard let anchor = preview.placements.first(where: { $0.id == id }) else { return nil }
+            let guide = abs(anchor.clip.position - time) < 1e-6 ? musicalGuide ?? preview.guide : preview.guide
+            return DropDestination(track: track, pointerTime: time, placements: preview.placements, guide: guide)
         }
         let preview = kind == .song
-            ? model.songDropPreview(id, track: track, at: time, snapTolerance: snapTolerance)
-            : model.segmentDropPreview(id, track: track, at: time, snapTolerance: snapTolerance)
+            ? model.songDropPreview(id, track: track, at: time, snapTolerance: placementSnapTolerance)
+            : model.segmentDropPreview(id, track: track, at: time, snapTolerance: placementSnapTolerance)
         guard let preview else { return nil }
         var clip = preview.clip
         clip.id = id
+        let guide = abs(clip.position - time) < 1e-6 ? musicalGuide ?? preview.guide : preview.guide
         return DropDestination(track: track, pointerTime: time,
-                               placements: [TimelineClipPlacement(trackID: track, clip: clip)], guide: preview.guide)
+                               placements: [TimelineClipPlacement(trackID: track, clip: clip)], guide: guide)
     }
 
     private func laneAt(_ point: CGPoint) -> (UUID, CGRect)? {
@@ -1420,78 +1819,102 @@ private struct Editor: View {
     private func placeDroppedAudio(_ urls: [URL], at point: CGPoint) -> Bool {
         let audioFiles = urls.filter(\.isFileURL)
         guard !audioFiles.isEmpty else { return false }
+        if model.handleAuditionSessionSelection(audioFiles) { return true }
         if mode == .arrangement {
             guard model.busy == nil else { return false }
             model.importSources(audioFiles, seedTimeline: false)
             return true
         }
-        if let (track, frame) = laneAt(point) {
+        if mode == .multitrack, let (track, frame) = laneAt(point) {
             return model.dropSongs(audioFiles, on: track, at: (point.x - frame.minX) / scale,
-                                   snapTolerance: snapTolerance)
+                                   snapTolerance: placementSnapTolerance, musicalGrid: activeMusicalSnap,
+                                   division: musicalSnapDivision)
         }
         guard let track = model.selectedTrack?.id ?? model.session.tracks.first?.id else { return false }
         return model.dropSongs(audioFiles, on: track, at: nil)
     }
 
-    private func loadWaveforms() async {
-        let sources = model.session.sources
-        let sourceIDs = Set(sources.map(\.id))
-        waveforms = waveforms.filter { sourceIDs.contains($0.key) }
-        for source in sources where waveforms[source.id] == nil {
-            guard let audio = model.sourceAudio(source.id) else { continue }
+    private func loadWaveforms(for request: WaveformLoadRequest) async {
+        guard !Task.isCancelled else { return }
+        let sourceIDs = Set(request.sourceIDs)
+        if waveforms.keys.contains(where: { !sourceIDs.contains($0) }) {
+            waveforms = waveforms.filter { sourceIDs.contains($0.key) }
+        }
+        // Arrangement already displays its source overview. Defer sample-accurate
+        // waveforms until the source or multitrack editor is visible.
+        guard request.displaysWaveforms else { return }
+        for id in request.sourceIDs where waveforms[id] == nil {
+            guard !Task.isCancelled else { return }
+            guard let audio = model.sourceAudio(id) else { continue }
             let display = await Task.detached(priority: .utility) { AudioEnvelope(audio) }.value
             guard !Task.isCancelled else { return }
-            waveforms[source.id] = display
+            waveforms[id] = display
         }
     }
 
     @ViewBuilder
     private func crossfades(in track: TrackLane, placements: [TimelineClipPlacement],
                             plot: ClosedRange<Double>) -> some View {
-        if placements.isEmpty {
-            ForEach(model.crossfadeWindows(in: track)) { window in
+        let movedIDs = Set(placements.map(\.id))
+        let incoming = placements.filter { $0.trackID == track.id }.map(\.clip)
+        let laneChanges = !movedIDs.isEmpty && (!incoming.isEmpty || track.clips.contains { movedIDs.contains($0.id) })
+        let draft = laneChanges
+            ? (track.clips.filter { !movedIDs.contains($0.id) } + incoming).sorted { $0.position < $1.position }
+            : []
+        let predecessors = Dictionary(zip(draft, draft.dropFirst()).map { left, right in
+            (right.id, left)
+        }, uniquingKeysWith: { _, latest in latest })
+        ForEach(model.crossfadeWindows(in: track)) { window in
+            if !movedIDs.contains(window.outgoingClipID), !movedIDs.contains(window.incomingClipID),
+               window.isFixed || !laneChanges || predecessors[window.incomingClipID]?.id == window.outgoingClipID {
                 crossfade(window, plot: plot)
             }
-        } else {
-            let movedIDs = Set(placements.map(\.id))
-            let placed = placements.filter { $0.trackID == track.id }.map(\.clip)
-            let draft = track.clips.filter { !movedIDs.contains($0.id) } + placed
-            let sorted = draft.sorted { $0.position < $1.position }
-            ForEach(Array(zip(sorted, sorted.dropFirst()).enumerated()), id: \.offset) { pair in
-                let (left, right) = pair.element
-                if (movedIDs.contains(left.id) || movedIDs.contains(right.id)),
-                   left.position < right.position, right.position < left.finish, left.finish < right.finish {
-                    crossfadeOverlay(start: right.position, end: left.finish, plot: plot)
-                }
+        }
+        ForEach(draft.dropFirst()) { right in
+            if let left = predecessors[right.id], movedIDs.contains(left.id) || movedIDs.contains(right.id),
+               left.position < right.position, right.position < left.finish, left.finish < right.finish {
+                crossfadeOverlay(start: right.position, end: left.finish, plot: plot)
             }
         }
     }
 
     private func crossfade(_ window: CrossfadeWindow, plot: ClosedRange<Double>) -> some View {
-        let visible = joinPreview?.id == window.id ? joinPreview ?? window : window
-        let milliseconds = Int((visible.duration * 1000).rounded())
+        let preview = joinPreview.flatMap { $0.id == window.id ? $0 : nil }
+        let visible = preview ?? window
         return ZStack(alignment: .topLeading) {
-            crossfadeOverlay(start: visible.start, end: visible.end, plot: plot)
-            if plot.contains(visible.start * scale) || joinPreview?.id == window.id {
-                Image(systemName: "arrow.left.and.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Color.orange)
-                .frame(width: 19, height: 17)
-                .background(canvasColor, in: RoundedRectangle(cornerRadius: 4))
-                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(Color.orange.opacity(0.75)) }
-                .contentShape(Rectangle())
-                .help("拖曳調整交叉淡化，\(milliseconds) ms")
-                .accessibilityLabel("拖曳調整交叉淡化，\(milliseconds) 毫秒")
-                .gesture(joinDrag(window))
-                .offset(x: max(0, visible.start * scale - 9), y: laneHeight - 25)
+            crossfadeOverlay(start: visible.start, end: visible.end, bend: visible.bend, plot: plot)
+            if tool == .pointer, marquee == nil {
+                if window.duration * scale >= 36 || (preview != nil && activeJoinEdge == .leading) {
+                    crossfadeHandle(window, visible: visible, side: .leading, plot: plot)
+                }
+                crossfadeHandle(window, visible: visible, side: .trailing, plot: plot)
             }
         }
     }
 
     @ViewBuilder
-    private func crossfadeOverlay(start: Double, end: Double, plot: ClosedRange<Double>) -> some View {
-        if let slice = TimelineDrawingSlice(start: start * scale, width: max(1, (end - start) * scale), plot: plot) {
-            CrossfadeCurves(fractions: slice.fractions)
+    private func crossfadeHandle(_ window: CrossfadeWindow, visible: CrossfadeWindow,
+                                 side: CrossfadeHandleSide, plot: ClosedRange<Double>) -> some View {
+        let center = (side == .leading ? visible.start : visible.end) * scale
+        let active = joinPreview?.id == window.id && activeJoinEdge == side
+        if plot.contains(center) || active {
+            fadeGrip(outgoing: side == .leading, tint: .orange)
+                .accessibilityLabel(side == .leading ? "交叉淡化左側手把" : "交叉淡化右側手把")
+                .gesture(joinDrag(window, side: side))
+                .overlay(alignment: .bottomTrailing) {
+                    if active {
+                        fadeReadout(seconds: visible.duration, bend: visible.bend)
+                            .fixedSize().offset(y: 23)
+                    }
+                }
+                .offset(x: max(0, center - fadeGripSize / 2), y: 6)
+        }
+    }
+
+    @ViewBuilder
+    private func crossfadeOverlay(start: Double, end: Double, bend: Double = 0, plot: ClosedRange<Double>) -> some View {
+        if end > start, let slice = TimelineDrawingSlice(start: start * scale, width: max(1, (end - start) * scale), plot: plot) {
+            CrossfadeCurves(fractions: slice.fractions, bend: bend)
                 .frame(width: slice.width, height: laneHeight - 22)
                 .offset(x: slice.origin, y: 15)
                 .allowsHitTesting(false)
@@ -1499,19 +1922,25 @@ private struct Editor: View {
         }
     }
 
-    private func joinDrag(_ window: CrossfadeWindow) -> some Gesture {
+    private func joinDrag(_ window: CrossfadeWindow, side: CrossfadeHandleSide) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .named("editor-surface"))
             .updating($joinDragActive) { _, active, _ in active = true }
             .onChanged { value in
                 guard model.busy == nil else { return }
+                activeJoinEdge = side
+                let adjustment = fadeDragDelta(value.translation)
                 joinPreview = model.crossfadePreview(on: window.incomingTrackID, incoming: window.incomingClipID,
-                    seconds: max(0, window.duration - 2 * value.translation.width / scale))
+                    seconds: max(0, window.duration + side.widthDirection * 2 * adjustment.seconds),
+                    bend: window.bend + adjustment.bend)
             }
             .onEnded { value in
                 joinPreview = nil
+                activeJoinEdge = nil
                 guard model.busy == nil else { return }
+                let adjustment = fadeDragDelta(value.translation)
                 model.resizeCrossfade(on: window.incomingTrackID, incoming: window.incomingClipID,
-                    seconds: max(0, window.duration - 2 * value.translation.width / scale))
+                    seconds: max(0, window.duration + side.widthDirection * 2 * adjustment.seconds),
+                    bend: window.bend + adjustment.bend)
             }
     }
 
@@ -1552,35 +1981,45 @@ private struct Editor: View {
 
     @ViewBuilder
     private func clipWaveform(_ clip: TimelineClip, tint: Color, slice: TimelineDrawingSlice) -> some View {
-        if let source = model.media(clip.source), source.duration > 0 {
+        if let source = model.media(clip.source), source.duration > 0, clip.end > clip.start {
+            let pointsPerSecond = max(scale / clip.rate, 5 / (clip.end - clip.start))
+            let sourceWidth = source.duration * pointsPerSecond
+            let cropStart = max(0, clip.start * pointsPerSecond + slice.offset)
+            let cropEnd = min(sourceWidth, cropStart + slice.width)
             let tileWidth = 1024.0
-            ZStack(alignment: .topLeading) {
-                ForEach(0..<max(1, Int(ceil(slice.width / tileWidth))), id: \.self) { tile in
-                    let left = Double(tile) * tileWidth
-                    let right = min(slice.width, left + tileWidth)
-                    let start = slice.sourceTime(in: clip, at: left) / source.duration
-                    let end = slice.sourceTime(in: clip, at: right) / source.duration
-                    Group {
-                        if let envelope = waveforms[clip.source] {
-                            StereoWaveform(envelope: envelope, sourceStart: start, sourceEnd: end,
-                                           color: tint.opacity(0.95), gain: clip.gainLinear)
-                        } else {
-                            WaveStripe(values: source.waveform, sourceStart: start, sourceEnd: end,
-                                       color: tint.opacity(0.9), gain: clip.gainLinear)
+            if sourceWidth.isFinite, cropEnd > cropStart, cropEnd / tileWidth < Double(Int.max) {
+                // Anchor tiles to source samples so a clip move or trim changes their offsets rather than their paths.
+                let first = Int(floor(cropStart / tileWidth))
+                let end = Int(ceil(cropEnd / tileWidth))
+                ZStack(alignment: .topLeading) {
+                    ForEach(first..<end, id: \.self) { tile in
+                        let left = Double(tile) * tileWidth
+                        let right = min(sourceWidth, left + tileWidth)
+                        Group {
+                            if let envelope = waveforms[clip.source] {
+                                StereoWaveform(envelope: envelope, sourceStart: left / sourceWidth,
+                                               sourceEnd: right / sourceWidth, color: tint.opacity(0.95),
+                                               gain: clip.gainLinear)
+                            } else {
+                                WaveStripe(values: source.waveform, sourceStart: left / sourceWidth,
+                                           sourceEnd: right / sourceWidth, color: tint.opacity(0.9),
+                                           gain: clip.gainLinear)
+                            }
                         }
+                        .frame(width: right - left)
+                        .offset(x: left - cropStart)
                     }
-                    .frame(width: right - left)
-                    .offset(x: left)
                 }
+                .frame(width: slice.width, alignment: .leading)
+                .clipped()
+                .accessibilityHidden(true)
             }
-            .frame(width: slice.width, alignment: .leading)
-            .accessibilityHidden(true)
         }
     }
 
     @ViewBuilder
     private func clipGrid(_ clip: TimelineClip, emphasized: Bool, slice: TimelineDrawingSlice) -> some View {
-        if let source = model.media(clip.source), let bpm = source.bpm {
+        if musicalTimeline, let source = model.media(clip.source), let bpm = source.bpm {
             ClipBeatGrid(bpm: bpm, firstBeat: source.firstBeat,
                          sourceStart: slice.sourceTime(in: clip, at: 0),
                          sourceEnd: slice.sourceTime(in: clip, at: slice.width),
@@ -1593,7 +2032,7 @@ private struct Editor: View {
     @ViewBuilder
     private func clipGainLine(_ clip: TimelineClip, slice: TimelineDrawingSlice,
                               editing: ClipGainAutomation.Editing? = nil) -> some View {
-        if showClipGainLine, clip.end > clip.start {
+        if gainLineVisible, clip.end > clip.start {
             ClipGainAutomation(clip: clip,
                                displayedSourceRange: slice.sourceTime(in: clip, at: 0)...slice.sourceTime(in: clip, at: slice.width),
                                size: CGSize(width: slice.width, height: laneHeight - 12),
@@ -1604,11 +2043,11 @@ private struct Editor: View {
     @ViewBuilder
     private func clipPanLine(_ clip: TimelineClip, slice: TimelineDrawingSlice,
                              editing: ClipPanAutomation.Editing? = nil) -> some View {
-        if showClipPanLine, clip.end > clip.start {
+        if panLineVisible, clip.end > clip.start {
             ClipPanAutomation(clip: clip,
                               sourceRange: slice.sourceTime(in: clip, at: 0)...slice.sourceTime(in: clip, at: slice.width),
                               size: CGSize(width: slice.width, height: laneHeight - 12),
-                              gainLineVisible: showClipGainLine,
+                              gainLineVisible: gainLineVisible,
                               editing: editing)
         }
     }
@@ -1650,7 +2089,9 @@ private struct Editor: View {
             clipGrid(visible, emphasized: selected, slice: slice)
             shape.strokeBorder(selected ? accent : tint.opacity(0.45), lineWidth: selected ? 2 : 1)
             ClipFadeShape(inFraction: visible.fadeIn / max(visible.duration, 0.001),
-                          outFraction: visible.fadeOut / max(visible.duration, 0.001), fractions: slice.fractions)
+                          outFraction: visible.fadeOut / max(visible.duration, 0.001),
+                          inBend: visible.fadeInBend ?? 0, outBend: visible.fadeOutBend ?? 0,
+                          fractions: slice.fractions)
                 .foregroundStyle(tint)
                 .allowsHitTesting(false)
         }
@@ -1674,7 +2115,8 @@ private struct Editor: View {
                 select: { selectBlock(clip, in: track) },
                 add: { time, decibels in model.addClipGainPoint(to: clip.id, at: time, decibels: decibels) },
                 move: { id, time, decibels in model.moveClipGainPoint(id, in: clip.id, to: time, decibels: decibels) },
-                remove: { id in model.removeClipGainPoint(id, from: clip.id) }
+                remove: { id in model.removeClipGainPoint(id, from: clip.id) },
+                snapSourceTime: { snapAutomationTime($0, in: clip) }
             ) : nil)
         }
         .overlay(alignment: .topLeading) {
@@ -1684,18 +2126,9 @@ private struct Editor: View {
                 setBalance: { value in model.setClipPan(value, on: clip.id) },
                 add: { time, pan in model.addClipPanPoint(to: clip.id, at: time, pan: pan) },
                 move: { id, time, pan in model.moveClipPanPoint(id, in: clip.id, to: time, pan: pan) },
-                remove: { id in model.removeClipPanPoint(id, from: clip.id) }
+                remove: { id in model.removeClipPanPoint(id, from: clip.id) },
+                snapSourceTime: { snapAutomationTime($0, in: clip) }
             ) : nil)
-        }
-        .overlay(alignment: .topLeading) {
-            if showHandles && width >= 33 && slice.hasLeadingEdge {
-                handle(.fadeIn, clip: clip).padding(.leading, 3).padding(.top, 2)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if showHandles && width >= 33 && slice.hasTrailingEdge {
-                handle(.fadeOut, clip: clip).padding(.trailing, 3).padding(.top, 2)
-            }
         }
         .overlay(alignment: .bottomLeading) {
             if canResize && (slice.hasLeadingEdge || activeEdge == leadingEdge) {
@@ -1715,6 +2148,16 @@ private struct Editor: View {
             }
         }
         .overlay(alignment: .topLeading) { clipMarkerOverlay(visible, slice: slice) }
+        .overlay(alignment: .topLeading) {
+            if showHandles && width >= 33 && tool == .pointer {
+                let duration = max(visible.duration, 0.001)
+                let inX = min(1, visible.fadeIn / duration) * slice.fullWidth - slice.offset
+                let outX = (1 - min(1, visible.fadeOut / duration)) * slice.fullWidth - slice.offset
+                fadeHandle(.fadeIn, clip: clip, x: inX, width: width, y: 15)
+                fadeHandle(.fadeOut, clip: clip, x: outX, width: width,
+                           y: abs(inX - outX) < fadeGripSize ? 15 + fadeGripSize : 15)
+            }
+        }
         .clipped()
         .opacity(silenced ? 0.48 : 1)
         .accessibilityLabel("\(clip.title)，\(formatTime(clip.position)) 開始")
@@ -1753,18 +2196,24 @@ private struct Editor: View {
 
     private func splitClip(_ clip: TimelineClip, in track: TrackLane, at time: Double) {
         guard model.busy == nil, time > clip.position, time < clip.finish else { return }
-        let sourceTime = clip.start + (time - clip.position) * clip.rate
+        let splitTime = activeMusicalSnap?.splitTime(time, in: clip, division: musicalSnapDivision) ?? time
+        let sourceTime = clip.start + (splitTime - clip.position) * clip.rate
         let snapped = model.snappedTrimTime(clip.id, leading: false, sourceTime: sourceTime,
-                                           snapTolerance: trimSnapTolerance) ?? sourceTime
+                                           snapTolerance: edgeSnapTolerance) ?? sourceTime
         let end = clip.position + (snapped - clip.start) / clip.rate
         model.select(clip.id, track: track.id)
         model.seek(end > clip.position && end < clip.finish ? end : time)
         model.splitAtPlayhead()
     }
 
+    private func splitAtPlayhead() {
+        model.splitAtPlayhead(musicalGrid: mode == .multitrack ? activeMusicalSnap : nil,
+                              division: musicalSnapDivision)
+    }
+
     @ViewBuilder
     private func firstBeatMarker(for clip: TimelineClip, slice: TimelineDrawingSlice) -> some View {
-        if let beat = model.firstBeatTime(in: clip) {
+        if musicalTimeline, let beat = model.firstBeatTime(in: clip) {
             let x = beat * scale - slice.origin
             if x >= 0, x <= slice.width {
                 VStack(spacing: 0) {
@@ -1828,9 +2277,9 @@ private struct Editor: View {
         }
         Button("試聽方塊") { model.previewClip(clip.id) }
             .disabled(model.busy != nil)
-        if showClipGainLine {
+        if gainLineVisible {
             Button("在播放頭新增音量點") {
-                let time = clip.start + (model.playhead - clip.position) * clip.rate
+                let time = snapAutomationTime(clip.start + (model.playhead - clip.position) * clip.rate, in: clip)
                 model.addClipGainPoint(to: clip.id, at: time,
                                        decibels: ClipGainEnvelope(clip.gainPoints ?? []).decibels(at: time))
             }
@@ -1838,7 +2287,7 @@ private struct Editor: View {
         }
         Button("在播放頭切開") {
             model.select(clip.id, track: track.id)
-            model.splitAtPlayhead()
+            splitAtPlayhead()
         }
         .disabled(model.busy != nil || model.playhead <= clip.position || model.playhead >= clip.finish)
         Button("重新分析段落", systemImage: "arrow.clockwise") {
@@ -1944,12 +2393,46 @@ private struct Editor: View {
         .disabled(model.session.tracks.count <= 1 || model.busy != nil)
     }
 
-    private func handle(_ edge: ClipEdge, clip: TimelineClip) -> some View {
-        edgeIcon(edge, width: 15)
+    @ViewBuilder
+    private func fadeHandle(_ edge: ClipEdge, clip: TimelineClip, x: Double, width: Double, y: Double) -> some View {
+        let preview = edgePreview.flatMap { $0.id == clip.id && $0.edge == edge ? $0 : nil }
+        if (0...width).contains(x) || preview != nil {
+            fadeGrip(outgoing: edge == .fadeOut, tint: accent)
+                .accessibilityLabel(edge.title)
+                .gesture(edgeDrag(edge, clip: clip))
+                .overlay(alignment: .bottomLeading) {
+                    if let preview {
+                        fadeReadout(seconds: preview.seconds, bend: preview.bend)
+                            .fixedSize().offset(y: 23)
+                    }
+                }
+                .offset(x: min(max(0, x - fadeGripSize / 2), width - fadeGripSize), y: y)
+        }
+    }
+
+    private func fadeGrip(outgoing: Bool, tint: Color) -> some View {
+        Image(systemName: "line.diagonal")
+            .font(.system(size: 10, weight: .heavy))
+            .rotationEffect(.degrees(outgoing ? 90 : 0))
+            .foregroundStyle(tint)
+            .frame(width: fadeGripSize, height: fadeGripSize)
+            .background(canvasColor.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(tint.opacity(0.8)) }
             .contentShape(Rectangle())
-            .help(edge.title)
-            .accessibilityLabel(edge.title)
-            .gesture(edgeDrag(edge, clip: clip))
+            .help("左右拖曳改時間，上下拖曳改淡化曲線")
+    }
+
+    private func fadeReadout(seconds: Double, bend: Double) -> some View {
+        Text(verbatim: String(format: "%.0f ms  ·  %+.0f%%", seconds * 1000, bend * 100))
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .padding(.horizontal, 5).padding(.vertical, 3)
+            .background(canvasColor, in: RoundedRectangle(cornerRadius: 4))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func fadeDragDelta(_ translation: CGSize) -> (seconds: Double, bend: Double) {
+        (Double(translation.width) / scale, -Double(translation.height) / 100)
     }
 
     private func waveformEdgeHandle(_ edge: ClipEdge, clip: TimelineClip, track: TrackLane, width: Double,
@@ -1975,8 +2458,7 @@ private struct Editor: View {
     private func edgeIcon(_ edge: ClipEdge, width: Double) -> some View {
         Image(systemName: edge.icon)
             .font(.system(size: 10, weight: .bold))
-            .rotationEffect(.degrees(edge == .fadeOut ? 90 : 0))
-            .foregroundStyle(edge.isFade || edge.isStretch ? accent : textStrong)
+            .foregroundStyle(edge.isStretch ? accent : textStrong)
             .frame(width: width, height: 17)
             .background(canvasColor.opacity(0.94), in: RoundedRectangle(cornerRadius: 3))
             .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(.white.opacity(0.25)) }
@@ -1991,15 +2473,16 @@ private struct Editor: View {
                     guard case .replace = mouseSelectionMode else { return }
                     model.select(clip.id, track: track)
                 }
-                edgePreview = edgeAdjustment(edge, clip: clip, delta: value.translation.width / scale)
+                edgePreview = edgeAdjustment(edge, clip: clip, translation: value.translation)
             }
             .onEnded { value in
                 edgePreview = nil
                 guard model.busy == nil, track == nil || model.selectedClipIDs.contains(clip.id) else { return }
-                let adjustment = edgeAdjustment(edge, clip: clip, delta: value.translation.width / scale)
+                let adjustment = edgeAdjustment(edge, clip: clip, translation: value.translation)
                 switch edge {
-                case .fadeIn: model.editClip(clip.id) { $0.fadeIn = adjustment.seconds }
-                case .fadeOut: model.editClip(clip.id) { $0.fadeOut = adjustment.seconds }
+                case .fadeIn, .fadeOut:
+                    model.adjustClipFade(clip.id, leading: edge == .fadeIn, seconds: adjustment.seconds,
+                                         bend: adjustment.bend)
                 case .trimStart, .trimEnd:
                     model.trimClip(clip.id, leading: edge == .trimStart,
                                    sourceTime: adjustment.seconds, preservePlacement: true)
@@ -2009,24 +2492,33 @@ private struct Editor: View {
             }
     }
 
-    private func edgeAdjustment(_ edge: ClipEdge, clip: TimelineClip, delta: Double) -> ClipEdgePreview {
+    private func edgeAdjustment(_ edge: ClipEdge, clip: TimelineClip, translation: CGSize) -> ClipEdgePreview {
+        let (delta, bendDelta) = fadeDragDelta(translation)
         var preview = ClipEdgePreview(id: clip.id, edge: edge, seconds: 0,
                                      rate: clip.rate, position: clip.position)
         switch edge {
-        case .fadeIn: preview.seconds = min(clip.duration, max(0, clip.fadeIn + delta))
-        case .fadeOut: preview.seconds = min(clip.duration, max(0, clip.fadeOut - delta))
+        case .fadeIn:
+            preview.seconds = min(clip.duration, max(0, clip.fadeIn + delta))
+            preview.bend = FadeCurve.clampedBend((clip.fadeInBend ?? 0) + bendDelta)
+        case .fadeOut:
+            preview.seconds = min(clip.duration, max(0, clip.fadeOut - delta))
+            preview.bend = FadeCurve.clampedBend((clip.fadeOutBend ?? 0) + bendDelta)
         case .trimStart, .trimEnd:
             let leading = edge == .trimStart
             let sourceEdge = leading ? clip.start : clip.end
             preview.seconds = model.snappedTrimTime(clip.id, leading: leading, sourceTime: sourceEdge + delta * clip.rate,
-                                                    snapTolerance: trimSnapTolerance)
-                ?? sourceEdge
+                                                    snapTolerance: edgeSnapTolerance, musicalGrid: activeMusicalSnap,
+                                                    division: musicalSnapDivision) ?? sourceEdge
             if leading { preview.position = max(0, clip.position + (preview.seconds - clip.start) / clip.rate) }
         case .stretchStart, .stretchEnd:
             let leading = edge == .stretchStart
             let sourceLength = clip.end - clip.start
             let maxLength = leading ? min(clip.finish, sourceLength * 2) : sourceLength * 2
-            let proposed = clip.duration + (leading ? -delta : delta)
+            let edgeTime = leading ? clip.position : clip.finish
+            let limits = leading ? (clip.finish - maxLength)...max(clip.finish - maxLength, clip.finish - sourceLength / 2)
+                : (clip.position + sourceLength / 2)...(clip.position + maxLength)
+            let target = snapMusicalTime(edgeTime + delta, in: limits)
+            let proposed = leading ? clip.finish - target : target - clip.position
             let duration = min(maxLength, max(sourceLength / 2, proposed))
             if duration > 0 {
                 preview.rate = sourceLength / duration
@@ -2041,8 +2533,12 @@ private struct Editor: View {
         if let gainPreview, gainPreview.id == clip.id { visible.gainDB = gainPreview.db }
         guard let preview = edgePreview, preview.id == clip.id else { return visible }
         switch preview.edge {
-        case .fadeIn: visible.fadeIn = preview.seconds
-        case .fadeOut: visible.fadeOut = preview.seconds
+        case .fadeIn:
+            visible.fadeIn = preview.seconds
+            visible.fadeInBend = preview.bend
+        case .fadeOut:
+            visible.fadeOut = preview.seconds
+            visible.fadeOutBend = preview.bend
         case .trimStart:
             visible.start = preview.seconds
             visible.position = preview.position
@@ -2056,7 +2552,29 @@ private struct Editor: View {
 
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("調整").font(.system(size: 15, weight: .semibold))
+            HStack(spacing: 7) {
+                Text("調整").font(.system(size: 15, weight: .semibold))
+                Spacer(minLength: 0)
+                Button { inspectorSectionsOpen.toggle() } label: {
+                    Label("右側內容", systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 24)
+                        .background(BeatBlocksPalette.well, in: RoundedRectangle(cornerRadius: 4))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("勾選要顯示的右側區塊")
+                .popover(isPresented: $inspectorSectionsOpen, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        InspectorSectionMenuOptions()
+                    }
+                    .padding(12)
+                    .frame(minWidth: 205, alignment: .leading)
+                    .font(.system(size: 12))
+                    .toggleStyle(.checkbox)
+                }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
                     if model.selectedClipIDs.count > 1 {
@@ -2407,7 +2925,15 @@ private struct Editor: View {
                 }
             }
             InspectorDisclosure(.stems) { stemControls(clip) }
-            InspectorDisclosure(.outEffects) { clipOutControls(clip) }
+            if BuildEdition.isPro {
+                InspectorDisclosure(.continuousEffects) {
+                    ClipContinuousFXControls(settings: clip.continuousFXSettings) {
+                        model.setClipContinuousFX($0, on: clip.id)
+                    }
+                    .id(clip.id)
+                }
+                InspectorDisclosure(.outEffects) { clipOutControls(clip) }
+            }
             InspectorDisclosure(.clipTime) {
                 timeField("來源起點", clip: clip, key: \.start)
                 timeField("來源終點", clip: clip, key: \.end)
@@ -2440,14 +2966,14 @@ private struct Editor: View {
                     }
                 }
                 HStack(spacing: 5) {
-                    Button("在播放頭切開", systemImage: "scissors", action: model.splitAtPlayhead)
+                    Button("在播放頭切開", systemImage: "scissors", action: splitAtPlayhead)
                     Menu("裁至播放頭") {
                         Button("將開頭裁到播放頭") { trimToPlayhead(clip, leading: true) }
                         Button("將結尾裁到播放頭") { trimToPlayhead(clip, leading: false) }
                     }
                     .fixedSize()
                 }
-                .disabled(model.playhead <= clip.position || model.playhead >= clip.finish)
+                .disabled(!canEditAtPlayhead(clip))
             }
             InspectorDisclosure(.fades) {
                 parameterSlider("淡入", value: clip.fadeIn, range: 0...fadeSliderLimit(clip.fadeIn, clip: clip),
@@ -2479,18 +3005,21 @@ private struct Editor: View {
 
     private func trimToPlayhead(_ clip: TimelineClip, leading: Bool) {
         guard model.playhead > clip.position, model.playhead < clip.finish else { return }
-        let sourceTime = clip.start + (model.playhead - clip.position) * clip.rate
+        let time = activeMusicalSnap?.splitTime(model.playhead, in: clip, division: musicalSnapDivision) ?? model.playhead
+        let sourceTime = clip.start + (time - clip.position) * clip.rate
         model.trimClip(clip.id, leading: leading, sourceTime: sourceTime, preservePlacement: true)
     }
 
     private func stemControls(_ clip: TimelineClip) -> some View {
         let available = model.hasStems(for: clip)
         let active = model.activeStems(for: clip)
+        let canRestoreOriginal = active.count < StemPart.allCases.count
+            || (clip.stemSelection != nil && model.media(clip.source)?.wholeSongStemParts == nil)
         return VStack(alignment: .leading, spacing: 6) {
-            if clip.stemSelection != nil || !available {
+            if canRestoreOriginal || !available {
                 HStack {
                     Spacer(minLength: 2)
-                    if clip.stemSelection != nil {
+                    if canRestoreOriginal {
                         Button("回到原曲") { model.restoreOriginalStems(on: clip.id) }
                     }
                     if !available {
@@ -2550,111 +3079,42 @@ private struct Editor: View {
     private func stemTitle(_ part: StemPart) -> String {
         switch part {
         case .vocals: "人聲"
-        case .melody: "旋律／伴奏"
+        case .melody: "旋律"
         case .bass: "Bass"
         case .drums: "鼓聲"
         }
     }
 
     private func clipOutControls(_ clip: TimelineClip) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ClipOutControls(clip: clip, onSelect: {
-                model.setClipOutPreset($0, on: clip.id, enable: clip.isOutEffectEnabled)
-            }, onToggle: {
-                model.setClipOutEnabled($0, on: clip.id)
-            }, onDivision: {
-                model.setClipOutBeatDivision($0, on: clip.id)
-            }, onMix: {
-                model.setClipOutStrength($0, on: clip.id)
-            })
-            .id(clip.id)
-            if clip.outPreset != nil {
-                effectRoutingControls(clip)
-            }
-        }
-    }
-
-    private func effectRoutingControls(_ clip: TimelineClip) -> some View {
-        let allParts = Set(StemPart.allCases)
-        let route = clip.outEffectRoute ?? allParts
-        let hasStems = model.hasStems(for: clip)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Label("效果路由", systemImage: "arrow.triangle.branch")
-                    .font(.system(size: 11, weight: .semibold))
-                Spacer(minLength: 2)
-                if route.isEmpty || route == allParts {
-                    Text(AppText.label(route.isEmpty ? "全乾聲" : "全曲"))
-                        .font(.system(size: 10))
-                }
-            }
-            .foregroundStyle(textSoft)
-            HStack(spacing: 4) {
-                effectRouteButton("鼓聲", part: .drums, route: route, clipID: clip.id)
-                effectRouteButton("Bass", part: .bass, route: route, clipID: clip.id)
-                effectRouteButton("旋律", part: .melody, route: route, clipID: clip.id)
-                effectRouteButton("人聲", part: .vocals, route: route, clipID: clip.id)
-            }
-            if !hasStems {
-                Text("自訂路由首次使用會先分離四聲部。")
-                    .font(.system(size: 10))
-                    .foregroundStyle(textSoft)
-            }
-        }
-        .help("亮起的聲部套用片尾效果，其餘聲部保留乾聲")
-    }
-
-    private func effectRouteButton(_ title: String, part: StemPart, route: Set<StemPart>, clipID: UUID) -> some View {
-        let routed = route.contains(part)
-        return Button {
-            var nextRoute = route
-            if routed { nextRoute.remove(part) } else { nextRoute.insert(part) }
-            model.setClipOutEffectRoute(nextRoute, on: clipID)
-        } label: {
-            Text(AppText.label(title))
-                .font(.system(size: 10, weight: .semibold))
-                .frame(maxWidth: .infinity, minHeight: 24)
-                .foregroundStyle(routed ? accent : textSoft)
-                .background(routed ? accent.opacity(0.13) : trackColor,
-                            in: RoundedRectangle(cornerRadius: 4))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 4).strokeBorder(routed ? accent.opacity(0.5) : edge)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("效果路由：\(AppText.label(stemTitle(part)))")
-        .accessibilityAddTraits(routed ? .isSelected : [])
-        .help(routed ? AppText.format("讓%@保留乾聲", AppText.label(stemTitle(part)))
-                     : AppText.format("將片尾效果套用到%@", AppText.label(stemTitle(part))))
+        ClipOutControls(clip: clip, onSelect: {
+            model.setClipOutPreset($0, on: clip.id, enable: clip.isOutEffectEnabled)
+        }, onToggle: {
+            model.setClipOutEnabled($0, on: clip.id)
+        }, onDivision: {
+            model.setClipOutBeatDivision($0, on: clip.id)
+        }, onMix: {
+            model.setClipOutStrength($0, on: clip.id)
+        }, onRoute: {
+            model.setClipOutEffectRoute($0, on: clip.id)
+        })
+        .id(clip.id)
     }
 
     @ViewBuilder
     private func eightCountPicker(_ clip: TimelineClip) -> some View {
         let slices = model.eightCountSlices(for: clip)
-        if !slices.isEmpty {
-            let remainder = trailingEightCountRemainder(for: clip, slices: slices)
-            let visibleSlices = slices.filter { $0.index != remainder?.index }
-            let retainsRemainder = selectedEightCounts.contains(8) && remainder != nil
-            let fullCounts = visibleSlices.prefix { !$0.isPartial }.count
+        let fullSlices = slices.filter { !$0.isPartial }
+        if !fullSlices.isEmpty {
             InspectorDisclosure(.eightCounts) {
-                HStack(spacing: 4) {
-                    ForEach(EightCountPrefix.allCases, id: \.self) { prefix in
-                        eightCountPrefixButton(prefix,
-                                               available: prefix == .half ? halfEightCountFits(clip) : fullCounts >= prefix.rawValue)
-                    }
-                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 29, maximum: 44), spacing: 6)],
                           alignment: .leading, spacing: 6) {
-                    ForEach(visibleSlices) { slice in
+                    ForEach(fullSlices) { slice in
                         let selected = selectedEightCounts.contains(slice.index)
-                        let label = slice.isPartial ? "\(slice.index)尾" : "\(slice.index)"
-                        let displayedEnd = slice.index == 8 ? remainder?.end ?? slice.end : slice.end
                         Button {
-                            selectedHalfEightCount = false
                             if selected { selectedEightCounts.remove(slice.index) }
                             else { selectedEightCounts.insert(slice.index) }
                         } label: {
-                            Text(label)
+                            Text(verbatim: slice.index.formatted())
                                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                                 .frame(maxWidth: .infinity, minHeight: 29)
                                 .foregroundStyle(selected ? BeatBlocksPalette.onAccent : textStrong)
@@ -2662,76 +3122,33 @@ private struct Editor: View {
                                 .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(edge) }
                         }
                         .buttonStyle(.plain)
-                        .help("\(formatTime(slice.start, precise: true)) – \(formatTime(displayedEnd, precise: true))")
-                        .accessibilityLabel(slice.isPartial ? "第 \(slice.index) 段尾拍" : "第 \(slice.index) 個八拍")
+                        .help("\(formatTime(slice.start, precise: true)) – \(formatTime(slice.end, precise: true))")
+                        .accessibilityLabel("第 \(slice.index) 個八拍")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
                 HStack {
                     Button("保留所選", action: {
-                        if selectedHalfEightCount {
-                            model.trimSelection(toBeats: 4)
-                        } else {
-                            var indexes = selectedEightCounts
-                            if retainsRemainder, let remainder { indexes.insert(remainder.index) }
-                            model.keepEightCounts(indexes)
-                        }
+                        model.keepEightCounts(selectedEightCounts)
                         clearEightCountSelection()
                     })
                     .buttonStyle(EditorButton(primary: true))
-                    .disabled(selectedEightCounts.isEmpty && !selectedHalfEightCount)
-                    if !selectedEightCounts.isEmpty || selectedHalfEightCount {
+                    .disabled(selectedEightCounts.isEmpty)
+                    if !selectedEightCounts.isEmpty {
                         Button("清除", action: clearEightCountSelection)
                     }
+                }
+                if model.eightCountRemainderBoundary(for: clip, slices: slices) != nil {
+                    Button("切開不足八拍", systemImage: "scissors", action: model.splitEightCountRemainder)
+                        .buttonStyle(EditorButton())
+                        .disabled(model.busy != nil)
                 }
             }
         }
     }
 
-    private func eightCountPrefixButton(_ prefix: EightCountPrefix, available: Bool) -> some View {
-        let indexes = prefix == .half ? Set<Int>() : Set(1...prefix.rawValue)
-        let selected = prefix == .half ? selectedHalfEightCount : selectedEightCounts == indexes
-        let title = prefix == .half ? AppText.label("選取前 4 拍") : AppText.format("選取前 %lld 個八拍", prefix.rawValue)
-        return Button {
-            selectedHalfEightCount = prefix == .half
-            selectedEightCounts = indexes
-        } label: {
-            Text(verbatim: prefix.label)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .fixedSize()
-                .padding(.horizontal, 5)
-                .frame(minWidth: 22, minHeight: 22)
-                .foregroundStyle(selected ? BeatBlocksPalette.onAccent : textStrong)
-                .background(selected ? accent : trackColor, in: RoundedRectangle(cornerRadius: 4))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .opacity(available ? 1 : 0.45)
-        .disabled(!available)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(title)
-    }
-
     private func clearEightCountSelection() {
         selectedEightCounts.removeAll()
-        selectedHalfEightCount = false
-    }
-
-    private func halfEightCountFits(_ clip: TimelineClip) -> Bool {
-        guard let source = model.media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0 else { return false }
-        let interval = 60 / bpm
-        let phase = max(0, ceil((clip.start - source.firstBeat - min(0.070, interval / 4)) / interval))
-        let end = source.firstBeat + (phase + 4) * interval
-        return end - clip.start >= 0.020 && end <= clip.end + 0.000_001
-    }
-
-    private func trailingEightCountRemainder(for clip: TimelineClip, slices: [EightCountSlice]) -> EightCountSlice? {
-        guard clip.analyzedRange?.matches(clip) == true, let source = model.media(clip.source),
-              abs(clip.end - source.duration) < 0.000_001, let bpm = source.bpm, bpm.isFinite, bpm > 0,
-              let last = slices.last, last.index == 9, last.isPartial,
-              last.end - last.start <= 4 * 60 / bpm else { return nil }
-        return last
     }
 
     private func fadeSliderLimit(_ fade: Double, clip: TimelineClip) -> Double {
@@ -2789,7 +3206,7 @@ private struct Editor: View {
                 Text(AppText.label(busy))
             } else {
                 Circle().fill(accent).frame(width: 5, height: 5).accessibilityHidden(true)
-                Text(AppText.label(model.status)).lineLimit(1)
+                Text(AppText.status(model.status)).lineLimit(1)
             }
             Spacer()
             Text("混音長度  \(formatTime(model.playbackDuration, precise: true))")
@@ -2804,8 +3221,19 @@ private struct Editor: View {
 }
 
 enum InspectorSection: String, CaseIterable {
-    case track, clip, playback, stems, outEffects, clipTime, eightCounts, beatEditing
+    static let hiddenPreference = "beatblocks.hiddenInspectorSections"
+    static var available: [Self] { allCases.filter(\.isAvailable) }
+
+    case track, clip, playback, stems, continuousEffects, outEffects, clipTime, eightCounts, beatEditing
     case fades, crossfade, tempoSync, timingWarnings
+
+    private var isAvailable: Bool {
+        BuildEdition.isPro || (self != .continuousEffects && self != .outEffects)
+    }
+
+    func isVisible(in hidden: String) -> Bool {
+        isAvailable && !hidden.split(separator: ",").contains(Substring(rawValue))
+    }
 
     var title: String {
         switch self {
@@ -2813,7 +3241,8 @@ enum InspectorSection: String, CaseIterable {
         case .clip: "段落"
         case .playback: "速度與拍格"
         case .stems: "Stem"
-        case .outEffects: "片尾效果與路由"
+        case .continuousEffects: "持續效果"
+        case .outEffects: "片尾效果"
         case .clipTime: "片段時間"
         case .eightCounts: "八拍選段"
         case .beatEditing: "拍數與裁切"
@@ -2825,16 +3254,26 @@ enum InspectorSection: String, CaseIterable {
     }
 }
 
-private enum EightCountPrefix: Int, CaseIterable {
-    case half = 0, one = 1, two = 2, four = 4, eight = 8
+private struct InspectorSectionMenuOptions: View {
+    @AppStorage(InspectorSection.hiddenPreference) private var hiddenSections = ""
 
-    var label: String {
-        switch self {
-        case .half: "1/2"
-        case .one: "1"
-        case .two: "12"
-        case .four: "1234"
-        case .eight: "12345678"
+    var body: some View {
+        ForEach(InspectorSection.available, id: \.self) { section in
+            Toggle(AppText.label(section.title), isOn: visibility(of: section))
+        }
+        Divider()
+        Button(AppText.label("顯示全部右側區塊")) { hiddenSections = "" }
+            .disabled(hiddenSections.isEmpty)
+    }
+
+    private func visibility(of section: InspectorSection) -> Binding<Bool> {
+        Binding {
+            section.isVisible(in: hiddenSections)
+        } set: { visible in
+            var hidden = Set(hiddenSections.split(separator: ",").map(String.init))
+            if visible { hidden.remove(section.rawValue) }
+            else { hidden.insert(section.rawValue) }
+            hiddenSections = hidden.sorted().joined(separator: ",")
         }
     }
 }
@@ -2843,7 +3282,7 @@ private struct InspectorDisclosure<Content: View>: View {
     let section: InspectorSection
     let label: LocalizedStringKey
     let content: Content
-    @AppStorage("beatblocks.hiddenInspectorSections") private var hiddenSections = ""
+    @AppStorage(InspectorSection.hiddenPreference) private var hiddenSections = ""
     @State private var expanded: Bool
 
     init(_ section: InspectorSection, label: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
@@ -2854,7 +3293,7 @@ private struct InspectorDisclosure<Content: View>: View {
     }
 
     var body: some View {
-        if !hiddenSections.split(separator: ",").contains(Substring(section.rawValue)) {
+        if section.isVisible(in: hiddenSections) {
             DisclosureGroup(isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 7) { content }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2868,7 +3307,12 @@ private struct InspectorDisclosure<Content: View>: View {
     }
 }
 
-private enum WorkspaceMode: Hashable { case source, multitrack, arrangement }
+private enum WorkspaceMode: Hashable { case source, multitrack, arrangement, mixer, mastering }
+
+private struct WaveformLoadRequest: Equatable {
+    let sourceIDs: [UUID]
+    let displaysWaveforms: Bool
+}
 
 private struct TimingNotice: Equatable {
     let track: UUID
@@ -2979,6 +3423,7 @@ private struct TimelineDrawingSlice {
 
 private struct CrossfadeCurves: View {
     let fractions: ClosedRange<Double>
+    let bend: Double
 
     var body: some View {
         Canvas { context, size in
@@ -2989,7 +3434,7 @@ private struct CrossfadeCurves: View {
             for step in 0...32 {
                 let local = Double(step) / 32
                 let time = fractions.lowerBound + local * (fractions.upperBound - fractions.lowerBound)
-                let gain = time * time * (3 - 2 * time)
+                let gain = FadeCurve.progress(time, bend: bend)
                 let x = local * Double(size.width)
                 let rising = CGPoint(x: x, y: (1 - gain) * height + 1)
                 let falling = CGPoint(x: x, y: gain * height + 1)
@@ -3007,10 +3452,15 @@ private struct CrossfadeCurves: View {
     }
 }
 
+private enum CrossfadeHandleSide {
+    case leading, trailing
+
+    var widthDirection: Double { self == .leading ? -1 : 1 }
+}
+
 private enum ClipEdge {
     case fadeIn, fadeOut, trimStart, trimEnd, stretchStart, stretchEnd
 
-    var isFade: Bool { self == .fadeIn || self == .fadeOut }
     var isStretch: Bool { self == .stretchStart || self == .stretchEnd }
     var title: String {
         switch self {
@@ -3039,6 +3489,7 @@ private struct ClipEdgePreview {
     var seconds: Double
     var rate: Double
     var position: Double
+    var bend: Double = 0
 }
 
 private struct ClipGainPreview {
@@ -3049,40 +3500,42 @@ private struct ClipGainPreview {
 private struct ClipFadeShape: View {
     let inFraction: Double
     let outFraction: Double
+    let inBend: Double
+    let outBend: Double
     let fractions: ClosedRange<Double>
 
     var body: some View {
         Canvas { context, size in
             let start = max(0, min(inFraction, 1))
             let end = max(0, min(outFraction, 1))
-            drawWedge(context, size: size, from: 0, to: start)
-            drawWedge(context, size: size, from: 1, to: 1 - end)
+            drawWedge(context, size: size, from: 0, to: start, bend: inBend)
+            drawWedge(context, size: size, from: 1, to: 1 - end, bend: outBend)
         }
     }
 
-    private func drawWedge(_ context: GraphicsContext, size: CGSize, from start: Double, to end: Double) {
+    private func drawWedge(_ context: GraphicsContext, size: CGSize, from start: Double, to end: Double, bend: Double) {
         let lower = max(fractions.lowerBound, min(start, end))
         let upper = min(fractions.upperBound, max(start, end))
         let span = fractions.upperBound - fractions.lowerBound
         guard upper > lower, span > 0 else { return }
         func point(_ fraction: Double) -> CGPoint {
             let x = (fraction - fractions.lowerBound) / span * size.width
-            let progress = (fraction - start) / (end - start)
-            return CGPoint(x: x, y: 2 + (1 - progress) * max(0, size.height - 4))
+            let gain = FadeCurve.progress((fraction - start) / (end - start), bend: bend)
+            return CGPoint(x: x, y: 2 + (1 - gain) * max(0, size.height - 4))
         }
         let leading = point(lower)
         let trailing = point(upper)
-        var triangle = Path()
-        triangle.move(to: leading)
-        triangle.addLine(to: trailing)
-        triangle.addLine(to: CGPoint(x: trailing.x, y: 2))
-        triangle.addLine(to: CGPoint(x: leading.x, y: 2))
-        triangle.closeSubpath()
-        context.fill(triangle, with: .color(canvasColor.opacity(0.62)))
         var line = Path()
         line.move(to: leading)
-        line.addLine(to: trailing)
-        context.stroke(line, with: .color(accent.opacity(0.9)), lineWidth: 1)
+        for step in 1...32 {
+            line.addLine(to: point(lower + (upper - lower) * Double(step) / 32))
+        }
+        var shade = line
+        shade.addLine(to: CGPoint(x: trailing.x, y: 2))
+        shade.addLine(to: CGPoint(x: leading.x, y: 2))
+        shade.closeSubpath()
+        context.fill(shade, with: .color(canvasColor.opacity(0.52)))
+        context.stroke(line, with: .color(accent.opacity(0.9)), lineWidth: 1.5)
     }
 }
 
@@ -3101,10 +3554,42 @@ private struct TimelineViewport: PreferenceKey {
     }
 }
 
-private func timelineTickIndices(in plot: ClosedRange<Double>, spacing: Double) -> Range<Int> {
-    guard spacing.isFinite, spacing > 0, plot.upperBound / spacing < Double(Int.max - 500) else { return 0..<0 }
-    let first = max(0, Int(ceil(plot.lowerBound / spacing - 0.000_000_1)))
-    let end = max(first, min(first + 500, Int(floor(plot.upperBound / spacing + 0.000_000_1)) + 1))
+private struct PlaybackEditContext: Equatable {
+    var canEditSelectedClip = false
+    var djClips: [UUID: UUID] = [:]
+}
+
+private struct TimelinePlaybackCursor: View {
+    let running: Bool
+    let position: () -> Double
+    let scale: Double
+    let plots: [TimelineDrawingPlot]
+    let height: Double
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running)) { _ in
+            let x = position() * scale
+            ZStack(alignment: .topLeading) {
+                if plots.contains(where: { $0.bounds.contains(x) }) {
+                    Rectangle().fill(accent.opacity(0.85))
+                        .frame(width: 1.5, height: height)
+                        .offset(x: x)
+                }
+            }
+            .frame(width: 1, height: height, alignment: .topLeading)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private func timelineTickIndices(in plot: ClosedRange<Double>, spacing: Double, origin: Double) -> Range<Int> {
+    guard spacing.isFinite, spacing > 0 else { return 0..<0 }
+    let lower = (plot.lowerBound - origin) / spacing
+    let upper = (plot.upperBound - origin) / spacing
+    guard abs(lower) < Double(Int.max / 2), abs(upper) < Double(Int.max / 2) else { return 0..<0 }
+    let first = Int(ceil(lower - 1e-7))
+    let end = max(first, min(first + 500, Int(floor(upper + 1e-7)) + 1))
     return first..<end
 }
 
@@ -3116,10 +3601,11 @@ private struct TimelineGrid: View {
 
     var body: some View {
         Canvas { context, size in
+            let origin = ticks.origin * scale
             func lines(spacing: Double, height: Double) -> Path {
                 var path = Path()
-                for tick in timelineTickIndices(in: plot, spacing: spacing) {
-                    let x = Double(tick) * spacing - plot.lowerBound
+                for tick in timelineTickIndices(in: plot, spacing: spacing, origin: origin) {
+                    let x = origin + Double(tick) * spacing - plot.lowerBound
                     path.move(to: CGPoint(x: x, y: size.height - height))
                     path.addLine(to: CGPoint(x: x, y: size.height))
                 }
@@ -3186,7 +3672,7 @@ private struct WaveStripe: View {
     var gain = 1.0
     var body: some View {
         Canvas { context, size in
-            guard !values.isEmpty, size.width > 1 else { return }
+            guard !values.isEmpty, size.width > 0 else { return }
             let columns = max(1, Int(size.width / 2.3))
             var waveform = Path()
             for column in 0..<columns {
@@ -3225,7 +3711,7 @@ private struct MagnetIcon: Shape {
     }
 }
 
-private struct EditorButton: ButtonStyle {
+struct EditorButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     var primary = false
     func makeBody(configuration: Configuration) -> some View {

@@ -9,20 +9,39 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     @ObservedObject var model: SessionModel
     let dragSong: (SourceMedia) -> SongGesture
     let dragSegment: (SourceSegment) -> SegmentGesture
-    var seedTimeline = true
     @State private var editingGrid = false
+    @State private var showingSerato = false
+    @State private var openedSerato = false
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
 
     var body: some View {
         GeometryReader { geometry in
             let filesHeight = min(160, max(110, geometry.size.height * 0.26))
             let historyHeight = min(143, max(95, geometry.size.height * 0.21))
-            VStack(spacing: 0) {
-                filesPane.frame(height: filesHeight)
-                Divider()
-                segmentsPane.frame(maxHeight: .infinity)
-                Divider()
-                historyPane.frame(height: historyHeight)
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    filesPane.frame(height: filesHeight)
+                    Divider()
+                    segmentsPane.frame(maxHeight: .infinity)
+                    Divider()
+                    historyPane.frame(height: historyHeight)
+                }
+                .opacity(showingSerato ? 0 : 1)
+                .allowsHitTesting(!showingSerato)
+                .accessibilityHidden(showingSerato)
+                if BuildEdition.isPro && openedSerato {
+                    SeratoLibraryBrowser(isVisible: showingSerato, isImporting: model.busy != nil,
+                                         previewURL: model.seratoPreviewURL, previewPlaying: model.playing,
+                                         onPreview: model.toggleSeratoPreview,
+                                         onImport: { model.importSources([$0], seedTimeline: false) },
+                                         onClose: {
+                                             model.stopSeratoPreview()
+                                             showingSerato = false
+                                         })
+                        .opacity(showingSerato ? 1 : 0)
+                        .allowsHitTesting(showingSerato)
+                        .accessibilityHidden(!showingSerato)
+                }
             }
         }
         .background(sidebarPanel)
@@ -31,17 +50,36 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     private var filesPane: some View {
         VStack(alignment: .leading, spacing: 7) {
             fileCommands
-            Button(action: { model.chooseSource(seedTimeline: seedTimeline) }) {
-                Label("匯入音檔", systemImage: "plus")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .frame(height: 27)
-                    .foregroundStyle(sidebarAccent)
-                    .background(sidebarAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+            HStack(spacing: 6) {
+                Button(action: { model.chooseSource() }) {
+                    Label("匯入音檔", systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .frame(height: 27)
+                        .foregroundStyle(sidebarAccent)
+                        .background(sidebarAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .disabled(model.busy != nil)
+                .help("選擇一首或多首音檔")
+                if BuildEdition.isPro {
+                    Button {
+                        openedSerato = true
+                        showingSerato = true
+                    } label: {
+                        Label("Serato 歌單", systemImage: "music.note.list")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .frame(height: 27)
+                            .foregroundStyle(sidebarAccent)
+                            .background(sidebarAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("瀏覽 Serato 歌單並匯入音檔")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(model.busy != nil)
-            .help("選擇一首或多首音檔")
 
             if model.session.sources.isEmpty {
                 empty("也可從 Finder 拖入音檔")
@@ -64,7 +102,9 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
         HStack(spacing: 7) {
             Menu("檔案", systemImage: "doc") {
                 Button("新增 Session", action: model.newSession)
+                Button(AppText.label("開啟 Session…"), action: model.open)
                 RecentSessionsMenu(model: model)
+                Button("開啟自動備份…", action: model.openAutomaticBackup)
             }
             Button("開啟", systemImage: "folder", action: model.open)
             Menu("儲存", systemImage: "square.and.arrow.down") {
@@ -244,7 +284,8 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     }
 
     private var historyPane: some View {
-        let labels = model.historyLabels
+        let rows = model.historyRows
+        let currentRow = rows.first(where: \.isCurrent)?.id
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("剪輯紀錄").font(.system(size: 13, weight: .semibold))
@@ -261,26 +302,23 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
                 .disabled(!model.canUndo || model.busy != nil)
                 .help("復原上一步（⌘Z）")
             }
-            if labels.isEmpty {
+            if rows.isEmpty {
                 empty("還沒有剪輯紀錄")
             } else {
                 ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(labels.indices, id: \.self) { index in
-                                Text(AppText.label(labels[index]))
-                                    .font(.system(size: 11, weight: index == labels.count - 1 ? .semibold : .regular))
-                                    .foregroundStyle(index == labels.count - 1 ? sidebarAccent : sidebarMuted)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 6)
-                                    .frame(maxWidth: .infinity, minHeight: 19, alignment: .leading)
-                                    .id(index)
+                            ForEach(rows) { row in
+                                historyRow(row).id(row.id)
                             }
                         }
                     }
                     .accessibilityLabel("剪輯紀錄，依操作時間排序")
-                    .onChange(of: labels.count) { _, count in
-                        if count > 0 { scroll.scrollTo(count - 1, anchor: .bottom) }
+                    .task(id: currentRow) {
+                        guard let currentRow else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        scroll.scrollTo(currentRow)
                     }
                 }
             }
@@ -288,6 +326,34 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func historyRow(_ row: SessionHistoryRow) -> some View {
+        Button {
+            model.jumpToHistory(row.id)
+        } label: {
+            HStack(spacing: 5) {
+                Text(AppText.label(row.label))
+                    .font(.system(size: 11, weight: row.isCurrent ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if row.isCurrent {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(row.isCurrent ? sidebarAccent : sidebarMuted)
+            .opacity(row.isRedo ? 0.70 : 1)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .background(row.isCurrent ? sidebarAccent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
+        .help(AppText.label(row.isCurrent ? "目前的剪輯狀態" : "跳到此剪輯紀錄"))
+        .disabled(model.busy != nil)
     }
 
     private func empty(_ text: String) -> some View {

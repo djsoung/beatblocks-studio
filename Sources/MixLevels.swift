@@ -1,5 +1,22 @@
 import SwiftUI
 
+struct PlaybackMixLevels: View {
+    @ObservedObject var meters: PlaybackMeters
+
+    var body: some View {
+        MixLevels(levels: meters.output)
+    }
+}
+
+struct PlaybackTrackLevelMeter: View {
+    @ObservedObject var meters: PlaybackMeters
+    let trackID: UUID
+
+    var body: some View {
+        TrackLevelMeter(levels: meters.tracks[trackID] ?? [])
+    }
+}
+
 struct MixLevels: View {
     let levels: [Float]
 

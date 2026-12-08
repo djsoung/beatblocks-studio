@@ -6,6 +6,7 @@ struct ClipGainAutomation: View {
         let add: (Double, Double) -> Void
         let move: (UUID, Double, Double) -> Void
         let remove: (UUID) -> Void
+        var snapSourceTime: (Double) -> Double = { $0 }
     }
 
     let clip: TimelineClip
@@ -34,7 +35,7 @@ struct ClipGainAutomation: View {
             if let editing {
                 lineTarget(curve, plot: plot, envelope: envelope, points: originalPoints, editing: editing)
                 ForEach(originalPoints) { point in
-                    handle(point, plot: plot, editing: editing)
+                    handle(point, plot: plot, envelope: envelope, editing: editing)
                 }
             } else {
                 ForEach(originalPoints) { point in
@@ -77,7 +78,9 @@ struct ClipGainAutomation: View {
                     return abs(tap.location.x - center.x) <= Self.pointTargetSize / 2
                         && abs(tap.location.y - center.y) <= Self.pointTargetSize / 2
                 }) else { return }
-                let time = plot.sourceTime(at: tap.location.x)
+                let time = automationPointSourceTime(plot.sourceTime(at: tap.location.x),
+                                                     within: clip.start...clip.end,
+                                                     snapping: editing.snapSourceTime)
                 editing.add(time, envelope.decibels(at: time))
             })
             .help(Text(Self.instructions))
@@ -90,9 +93,15 @@ struct ClipGainAutomation: View {
             .overlay { Circle().strokeBorder(BeatBlocksPalette.well, lineWidth: 1) }
     }
 
-    private func handle(_ point: ClipGainPoint, plot: ClipGainPlot, editing: Editing) -> some View {
+    private func handle(_ point: ClipGainPoint, plot: ClipGainPlot,
+                        envelope: ClipGainEnvelope, editing: Editing) -> some View {
         let current = preview?.id == point.id ? preview ?? point : point
         let range = clip.start...clip.end
+
+        func moved(by translation: CGSize) -> ClipGainPoint {
+            let changed = plot.moving(point, by: translation, within: range, snapSourceTime: editing.snapSourceTime)
+            return envelope.points.contains { $0.id != point.id && $0.time == changed.time } ? point : changed
+        }
 
         return dot
             .frame(width: 9, height: 9)
@@ -102,13 +111,13 @@ struct ClipGainAutomation: View {
                 .exclusively(before: SpatialTapGesture())
                 .updating($preview) { event, preview, _ in
                     if case .first(let drag) = event {
-                        preview = plot.moving(point, by: drag.translation, within: range)
+                        preview = moved(by: drag.translation)
                     }
                 }
                 .onEnded { event in
                     switch event {
                     case .first(let drag):
-                        let change = plot.moving(point, by: drag.translation, within: range)
+                        let change = moved(by: drag.translation)
                         editing.move(change.id, change.time, change.decibels)
                     case .second:
                         editing.select()
@@ -171,11 +180,20 @@ struct ClipGainPlot {
         return ClipGainCurve(path: path)
     }
 
-    func moving(_ point: ClipGainPoint, by translation: CGSize, within clipRange: ClosedRange<Double>) -> ClipGainPoint {
-        let time = point.time + translation.width / size.width * sourceSpan
+    func moving(_ point: ClipGainPoint, by translation: CGSize, within clipRange: ClosedRange<Double>,
+                snapSourceTime: (Double) -> Double = { $0 }) -> ClipGainPoint {
+        let rawTime = point.time + translation.width / max(size.width, 0.000_001) * sourceSpan
+        let time = automationPointSourceTime(rawTime, within: clipRange,
+                                             snapping: translation.width == 0 ? { $0 } : snapSourceTime)
         let level = point.decibels - translation.height / pointsPerDecibel
         let rounded = translation.height == 0 ? level : (level * 10).rounded() / 10
-        return ClipGainPoint(id: point.id, time: min(clipRange.upperBound, max(clipRange.lowerBound, time)),
+        return ClipGainPoint(id: point.id, time: time,
                              decibels: min(levels.upperBound, max(levels.lowerBound, rounded)))
     }
+}
+
+func automationPointSourceTime(_ time: Double, within range: ClosedRange<Double>,
+                               snapping: (Double) -> Double) -> Double {
+    let snapped = snapping(time)
+    return min(range.upperBound, max(range.lowerBound, snapped.isFinite ? snapped : time))
 }

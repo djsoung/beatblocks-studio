@@ -14,6 +14,7 @@ struct AudioEnvelope: Sendable {
 
     private static let leafSize = 64
 
+    let renderID = UUID()
     private let pcm: [[Float]]
     private let pyramid: [[[Peak]]]
 
@@ -148,12 +149,34 @@ struct StereoWaveform: View {
     var gain = 1.0
 
     @AppStorage("beatblocks.showChannelLines") private var showChannelLines = true
+
+    var body: some View {
+        StereoWaveformCanvas(envelope: envelope, sourceStart: sourceStart, sourceEnd: sourceEnd,
+                             color: color, gain: gain, showChannelLines: showChannelLines)
+            .equatable()
+    }
+}
+
+private struct StereoWaveformCanvas: View, Equatable {
+    let envelope: AudioEnvelope
+    let sourceStart: Double
+    let sourceEnd: Double
+    let color: Color
+    let gain: Double
+    let showChannelLines: Bool
+
     private let columnsLimit = 4_096
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.envelope.renderID == rhs.envelope.renderID && lhs.sourceStart == rhs.sourceStart
+            && lhs.sourceEnd == rhs.sourceEnd && lhs.color == rhs.color && lhs.gain == rhs.gain
+            && lhs.showChannelLines == rhs.showChannelLines
+    }
 
     var body: some View {
         Canvas { context, size in
             guard size.width.isFinite, size.height.isFinite,
-                  size.width >= 2, size.height >= 3, envelope.channelCount > 0 else { return }
+                  size.width > 0, size.height >= 3, envelope.channelCount > 0 else { return }
             let lane = size.height / Double(envelope.channelCount)
             let bounds = CGRect(origin: .zero, size: size)
             var context = context

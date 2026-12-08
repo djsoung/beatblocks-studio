@@ -8,14 +8,17 @@
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 using namespace Steinberg;
@@ -87,6 +90,113 @@ private:
     }
 };
 
+template <typename T> class HostObject : public T {
+    const char* interfaceID;
+    std::atomic<uint32> references {1};
+protected:
+    explicit HostObject(const TUID iid) : interfaceID(iid) {}
+    virtual ~HostObject() = default;
+public:
+    tresult PLUGIN_API queryInterface(const TUID iid, void** object) override {
+        if (!object) return kInvalidArgument;
+        *object = nullptr;
+        if (!iid || (!sameID(iid, FUnknown_iid) && !sameID(iid, interfaceID))) return kNoInterface;
+        *object = static_cast<T*>(this);
+        addRef();
+        return kResultOk;
+    }
+    uint32 PLUGIN_API addRef() override { return ++references; }
+    uint32 PLUGIN_API release() override {
+        const auto remaining = --references;
+        if (!remaining) delete this;
+        return remaining;
+    }
+};
+
+class HostAttributes final : public HostObject<IAttributeList> {
+    using Text = std::basic_string<TChar>;
+    using Bytes = std::vector<uint8>;
+    using Value = std::variant<int64, double, Text, Bytes>;
+    std::map<std::string, Value, std::less<>> attributes;
+
+    template <typename T> tresult store(AttrID id, T&& value) {
+        if (!id) return kInvalidArgument;
+        try {
+            attributes.insert_or_assign(id, std::forward<T>(value));
+            return kResultOk;
+        } catch (const std::bad_alloc&) {
+            return kOutOfMemory;
+        }
+    }
+
+    template <typename T> const T* read(AttrID id) const {
+        const auto found = attributes.find(id);
+        return found == attributes.end() ? nullptr : std::get_if<T>(&found->second);
+    }
+
+    template <typename T> tresult getNumber(AttrID id, T& value) const {
+        if (!id) return kInvalidArgument;
+        const auto* found = read<T>(id);
+        if (!found) return kResultFalse;
+        value = *found;
+        return kResultOk;
+    }
+public:
+    HostAttributes() : HostObject(IAttributeList_iid) {}
+    tresult PLUGIN_API setInt(AttrID id, int64 value) override { return store(id, value); }
+    tresult PLUGIN_API getInt(AttrID id, int64& value) override { return getNumber(id, value); }
+    tresult PLUGIN_API setFloat(AttrID id, double value) override { return store(id, value); }
+    tresult PLUGIN_API getFloat(AttrID id, double& value) override { return getNumber(id, value); }
+    tresult PLUGIN_API setString(AttrID id, const TChar* value) override {
+        if (!id || !value) return kInvalidArgument;
+        try { return store(id, Text(value)); }
+        catch (const std::bad_alloc&) { return kOutOfMemory; }
+    }
+    tresult PLUGIN_API getString(AttrID id, TChar* value, uint32 sizeInBytes) override {
+        const auto capacity = sizeInBytes / sizeof(TChar);
+        if (!id || !value || capacity == 0) return kInvalidArgument;
+        const auto* found = read<Text>(id);
+        if (!found) return kResultFalse;
+        const auto count = std::min(found->size(), capacity - 1);
+        std::copy_n(found->data(), count, value);
+        value[count] = 0;
+        return kResultOk;
+    }
+    tresult PLUGIN_API setBinary(AttrID id, const void* data, uint32 sizeInBytes) override {
+        if (!id || (!data && sizeInBytes)) return kInvalidArgument;
+        try {
+            const auto* bytes = static_cast<const uint8*>(data);
+            return store(id, sizeInBytes ? Bytes(bytes, bytes + sizeInBytes) : Bytes {});
+        } catch (const std::bad_alloc&) {
+            return kOutOfMemory;
+        }
+    }
+    tresult PLUGIN_API getBinary(AttrID id, const void*& data, uint32& sizeInBytes) override {
+        data = nullptr;
+        sizeInBytes = 0;
+        if (!id) return kInvalidArgument;
+        const auto* found = read<Bytes>(id);
+        if (!found) return kResultFalse;
+        data = found->data();
+        sizeInBytes = static_cast<uint32>(found->size());
+        return kResultOk;
+    }
+};
+
+class HostMessage final : public HostObject<IMessage> {
+    std::optional<std::string> identifier;
+    Interface<IAttributeList> attributes {new HostAttributes};
+public:
+    HostMessage() : HostObject(IMessage_iid) {}
+    FIDString PLUGIN_API getMessageID() override { return identifier ? identifier->c_str() : nullptr; }
+    void PLUGIN_API setMessageID(FIDString id) override {
+        if (!id) { identifier.reset(); return; }
+        try { identifier = id; }
+        catch (const std::bad_alloc&) {}
+    }
+    IAttributeList* PLUGIN_API getAttributes() override { return attributes.get(); }
+};
+
 class Host : public IHostApplication, public IComponentHandler {
 public:
     tresult PLUGIN_API queryInterface(const TUID iid, void** object) override {
@@ -102,7 +212,22 @@ public:
         std::copy(std::begin(title), std::end(title), name);
         return kResultOk;
     }
-    tresult PLUGIN_API createInstance(TUID, TUID, void** object) override { *object = nullptr; return kNoInterface; }
+    tresult PLUGIN_API createInstance(TUID classID, TUID iid, void** object) override {
+        if (!object) return kInvalidArgument;
+        *object = nullptr;
+        if (!classID || !iid) return kInvalidArgument;
+        try {
+            if (sameID(classID, IMessage_iid) && (sameID(iid, IMessage_iid) || sameID(iid, FUnknown_iid))) {
+                *object = static_cast<IMessage*>(new HostMessage);
+            } else if (sameID(classID, IAttributeList_iid) &&
+                       (sameID(iid, IAttributeList_iid) || sameID(iid, FUnknown_iid))) {
+                *object = static_cast<IAttributeList*>(new HostAttributes);
+            }
+        } catch (const std::bad_alloc&) {
+            return kOutOfMemory;
+        }
+        return *object ? kResultOk : kNoInterface;
+    }
     tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
     tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
@@ -146,6 +271,8 @@ class Effect {
     Interface<IConnectionPoint> controllerConnection;
     bool initialized = false;
     bool controllerInitialized = false;
+    bool componentConnected = false;
+    bool controllerConnected = false;
     bool active = false;
     bool processing = false;
 public:
@@ -181,8 +308,8 @@ public:
                 componentConnection = query<IConnectionPoint>(component.get(), IConnectionPoint_iid);
                 controllerConnection = query<IConnectionPoint>(controller.get(), IConnectionPoint_iid);
                 if (componentConnection && controllerConnection) {
-                    componentConnection->connect(controllerConnection.get());
-                    controllerConnection->connect(componentConnection.get());
+                    componentConnected = componentConnection->connect(controllerConnection.get()) == kResultOk;
+                    controllerConnected = controllerConnection->connect(componentConnection.get()) == kResultOk;
                 }
             }
         } catch (...) { close(); throw; }
@@ -221,10 +348,8 @@ private:
     void close() {
         if (processing) processor->setProcessing(false);
         if (active) component->setActive(false);
-        if (componentConnection && controllerConnection) {
-            componentConnection->disconnect(controllerConnection.get());
-            controllerConnection->disconnect(componentConnection.get());
-        }
+        if (componentConnected) componentConnection->disconnect(controllerConnection.get());
+        if (controllerConnected) controllerConnection->disconnect(componentConnection.get());
         if (controller) controller->setComponentHandler(nullptr);
         if (controllerInitialized) controller->terminate();
         if (initialized) component->terminate();

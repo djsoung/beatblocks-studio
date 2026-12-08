@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="zh-Hant-TW">
+<html lang="zh-Hant-TW" data-edition="pro">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#11161c">
   <meta name="description" content="BeatBlocks Studio 的安裝、剪輯、快捷鍵、Stem 分離和混音匯出說明。">
-  <title>BeatBlocks Studio 使用說明</title>
+  <title>BeatBlocks Studio PRO 使用說明</title>
   <style>
     :root { color-scheme: dark; --background: #11161c; --surface: #192128; --line: #33414a; --ink: #ebf2f4; --muted: #a9bac1; --accent: #77e7cf; }
     * { box-sizing: border-box; }
@@ -38,6 +38,11 @@
     th, td { text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); padding: .5rem .65rem; }
     th { color: var(--muted); font-size: .9rem; }
     footer { border-top: 1px solid var(--line); padding: 1.2rem 0 2.4rem; color: var(--muted); }
+    .credits { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: center; justify-content: space-between; }
+    .producer { display: flex; align-items: center; gap: .7rem; }
+    .producer a { display: inline-flex; padding: .4rem .7rem; background: #0e1116; border-radius: 6px; }
+    .producer img { width: 115px; height: auto; }
+    [data-edition="lite"] .pro-only, [data-edition="pro"] .lite-only { display: none; }
     @media (max-width: 720px) {
       .shell { padding-inline: 20px; }
       .layout { display: block; }
@@ -51,9 +56,9 @@
 <body>
   <header>
     <div class="shell">
-      <h1>BeatBlocks Studio</h1>
+      <h1>BeatBlocks Studio PRO</h1>
       <p>macOS 多軌剪輯使用說明。從歌曲分析、拍格校正到分軌混音，直接在同一份 Session 完成。</p>
-      <a class="download" href="https://github.com/djsoung/beatblocks-studio/releases/latest">下載 macOS DMG</a>
+      <a class="download" href="https://github.com/djsoung/beatblocks-studio/releases/latest">GitHub 公開版本</a>
       <span class="requirements">Apple 晶片 Mac · macOS 14 以上</span>
     </div>
   </header>
@@ -61,9 +66,12 @@
     <nav aria-label="使用說明目錄">
       <a href="#install">安裝與更新</a>
       <a href="#edit">匯入與剪輯</a>
+      <a href="#serato" class="pro-only">Serato 歌單</a>
       <a href="#beatgrid">拍格與同步</a>
-      <a href="#arrangement">編曲與取樣</a>
-      <a href="#mix">Stem、EQ 與效果</a>
+      <a href="#arrangement" class="pro-only">取樣與編曲</a>
+      <a href="#mix">Stem、EQ 與外掛</a>
+      <a href="#mixer">混音器</a>
+      <a href="#mastering" class="pro-only">單曲與總輸出調音</a>
       <a href="#shortcuts">快捷鍵</a>
       <a href="#session">儲存與匯出</a>
     </nav>
@@ -71,48 +79,72 @@
       <section id="install">
         <h2>安裝與更新</h2>
         <ol>
-          <li>從 GitHub 最新發行頁的 Assets 下載 <strong>macOS DMG</strong>。</li>
-          <li>打開 DMG，把 <strong>BeatBlocks Studio.app</strong> 拖到 Applications（應用程式）。</li>
-          <li>到「應用程式」開啟 BeatBlocks Studio。DMG 內也有「安裝說明.txt」。</li>
+          <li>使用已下載的 <strong>macOS DMG</strong>，或到 GitHub 發行頁的 Assets 下載公開版本。</li>
+          <li>打開 DMG，把 <strong>BeatBlocks Studio PRO.app</strong> 拖到 Applications（應用程式）。</li>
+          <li>到「應用程式」開啟 BeatBlocks Studio PRO。DMG 內也有「安裝說明.txt」。</li>
         </ol>
         <p>App 尚未經 Apple 公證。首次開啟若顯示無法驗證開發者，核對下載來源後，到「系統設定 → 隱私權與安全性」對這個 App 點「仍要打開」。<a href="https://support.apple.com/zh-tw/102445">Apple 支援說明</a></p>
         <p>App 放進「應用程式」後，也可在終端機針對這個 App 移除下載隔離標記。</p>
-        <pre><code>xattr -d com.apple.quarantine "/Applications/BeatBlocks Studio.app"</code></pre>
+        <pre><code>xattr -d com.apple.quarantine "/Applications/BeatBlocks Studio PRO.app"</code></pre>
         <p>在 App 選單點「檢查更新…」可手動查看新版。齒輪可切換自動檢查，收到新版通知後可開啟發行頁下載。</p>
       </section>
       <section id="edit">
         <h2>匯入與剪輯</h2>
+        <p>從左上「檔案 → 開啟 Session…」選擇 BeatBlocks 的 <code>.beatblocks</code> 或 Adobe Audition 的 <code>.sesx</code>。選擇 Audition 專案後，點「轉檔匯入」將可讀取的音軌和片段載入多軌，再儲存成 BeatBlocks 專案。保留原始 <code>.sesx</code> 和它引用的音檔。</p>
         <ul>
           <li>把一首或多首 WAV、MP3 或 M4A 從 Finder 拖到時間軸。空白 Session 的第一首從最前端放入，再依分析結果切成段落。</li>
-          <li>左上管理音檔、左中找分析段落、左下看編輯紀錄。右側「八拍選段」預設展開，<strong>1/2、1、12、1234、12345678</strong> 分別預選最前面的 4、8、16、32、64 拍，按「保留所選」才套用。也可分開勾選第 1 和第 4 段。</li>
-          <li>各組右側功能可展開或收合。「視窗 → 右側內容」可勾選要顯示的區塊。</li>
-          <li>用指標工具直接拖方塊左右邊緣裁短或拉長。上方角落可拉淡入與淡出。按 Q 時拖邊緣會拉伸播放時間。</li>
+          <li>左上管理音檔、左中找分析段落、左下可點選剪輯紀錄跳到指定狀態。右側「八拍選段」預設展開，可勾選第 1、第 4 段等任意八拍組合，再按「保留所選」套用。</li>
+          <li>各組右側功能可展開或收合。用「調整」旁的「右側內容」勾選要顯示的區塊，也可從「視窗 → 右側內容」開關。</li>
+          <li>用指標工具拖方塊左右邊緣裁切或延伸。拖上方淡入、淡出或交叉淡化手把，左右改時間、上下改曲線。按 Q 時拖邊緣會拉伸播放時間。</li>
+          <li>用播放列右側的波形圖示滑桿拉高音軌，也可在音軌名稱區滾動滑鼠。音軌基礎高度可調至 720 點。</li>
           <li>按 E 顯示音量線，點一下線條加音量點，拖點可改時間與音量。選兩個方塊後按右鍵可做交錯淡出淡入，片段位置維持原位。</li>
           <li>整首歌或完整的自動段落可以從右鍵重新分析、重切或還原成整首。已調整過的片段可用「重新分析段落」更新建議，再自行替換。</li>
-          <li>自動分割用 4、8、16、32、64 拍的段長，短尾音會保留在上一段。上方磁鐵或 S 可切換吸附。開啟同曲鎖拍時，完整的自動段落靠近八拍位置會吸附，可保留有意安排的空拍。</li>
+          <li>自動分割用 4、8、16、32、64 拍的段長，短尾音會保留在上一段。上方磁鐵或 S 可切換吸附，讓片段貼齊附近的拍點。開啟「自動接續」時，音軌從目前的起點接續，已有交叉淡化的方塊和接點會留在原位。</li>
         </ul>
+      </section>
+      <section id="serato" class="pro-only">
+        <h2>從 Serato 歌單找歌</h2>
+        <p>按左側「Serato 歌單」開啟歌單，選一張歌單，或依歌名和藝人搜尋。找到歌曲後，可從清單直接拖到多軌上的位置，也可先加入目前 Session 的音檔清單。</p>
+        <p>歌曲列會顯示 Serato 已記錄的 BPM。按播放圖示可直接試聽，再按一次暫停。要加入專案時，再按加號或將歌曲拖入多軌。</p>
+        <p>BeatBlocks 會讀取 Serato 的本機歌單與所指向的音檔。如果歌曲在外接硬碟，先接上硬碟再重新整理。串流或找不到原始檔的項目會標示為無法匯入。</p>
       </section>
       <section id="beatgrid">
         <h2>拍格與同步</h2>
-        <p>按 0 到單曲，打開「拍格校正」。輸入 BPM，將播放頭放到第一拍後套用，再選「重新分析段落」或回多軌用右鍵重切。單曲量化線預設每一個八拍，可調間距及線條粗細。</p>
+        <p>多軌上方按「拍格」，會顯示小節、拍線與第一拍，並開啟音量線。切回秒數剪輯會收起拍線，保留時間刻度和標記。可手動輸入格線 BPM，或先選方塊再按「取所選方塊拍格」，用它的 BPM 和第一拍建立 4/4 拍格線。</p>
+        <p>開啟磁鐵（S）後，移動方塊、裁切及新增或拖動自動化控制點時會對齊所選的吸附單位。可選小節、整拍、半拍或四分之一拍，拖曳時按住 Option 可暫時取消吸附。音量線點一下可加控制點，按 LR 可調整左右聲道平衡。再按一次「拍格」就切回秒數剪輯，方塊位置與已做的調整會保留。</p>
+        <p>按 0 到單曲，打開「拍格校正」。輸入 BPM，將播放頭放到第一拍後套用，再選「重新分析段落」或回多軌用右鍵重切。單曲量化線預設每一個八拍，可調間距及線條粗細。用下方播放列的縮放滑桿或兩側放大鏡調整波形大小。</p>
         <p>選兩首歌的方塊後，可指定基準片段並只同步 BPM，或用「同步並疊齊第一拍」做對拍。變速可選是否鎖定音高。畫面上的同曲跑拍警告可以定位，也可以從設定關閉。</p>
+        <p>到「設定」的「播放」頁，可分別選擇單曲與多軌的播放頭跟隨方式。可在到達視窗邊緣時翻頁，或讓播放頭維持在畫面中央。</p>
       </section>
-      <section id="arrangement">
-        <h2>編曲與取樣</h2>
+      <section id="arrangement" class="pro-only">
+        <h2>取樣與編曲</h2>
         <ol>
-          <li>切到「編曲」，從素材庫選歌。拖出波形取樣範圍或輸入起訖秒數，也可帶入多軌已選方塊。</li>
-          <li>指定取樣 Pad，或用「自動切格」沿歌曲拍格填入空的 Pad。點 Pad 試聽。</li>
-          <li>設定 BPM 和場景小節數，點選每小節的 16 個步進位置。把場景加進歌曲順序，可排序和重複。</li>
-          <li>試聽目前場景或整首編曲，按「送到多軌」把取樣事件放到播放頭，再細剪和匯出。Pad 和編曲設定會隨 Session 儲存。</li>
+          <li>切到上方「編曲」後匯入或拖入音檔。音檔會加入左側清單，供編曲取樣。</li>
+          <li>選一個空白 Pad，拖波形上的取樣範圍或輸入起點和終點，再按「指派取樣」。也可用「自動切格」依 1、4、8、16、32 或 64 拍填入空白 Pad。</li>
+          <li>新增場景，選 1、2、4 或 8 小節，再到各小節的 16 步格點安排取樣。新編曲預設開啟 SYNC，取樣會跟編曲 BPM 並保留音高。舊 Session 會用原速開啟，可自行啟用 SYNC。</li>
+          <li>將場景加入歌曲順序並設定重複次數。在橫向時間軸確認總長，點取各個場景即可回到步進編輯。可試聽目前場景或歌曲，再按「送到多軌」從多軌播放頭位置插入。</li>
+          <li>切到其他工作區再回到編曲時，會保留正在編輯的場景、小節和取樣範圍。重播同一段試聽時會沿用剛產生的音訊，編輯內容後會重新產生。</li>
         </ol>
-        <p>工作方式參考 <a href="https://support.serato.com/hc/en-us/articles/360001463116-Song-View-Overview">Serato Studio 的場景編排</a>及 <a href="https://support.serato.com/hc/en-us/articles/360001447635-Scene-Player-Deck-Sequencer-Piano-Roll">步進編輯</a>。</p>
       </section>
       <section id="mix">
-        <h2>Stem、EQ 與效果</h2>
-        <p>選取方塊，在右側按「讀取 Stem」。可離線分離人聲、旋律／伴奏、Bass 和鼓，再單獨試聽或切換聲部。內附 Quality 模型限非商業使用。<a href="https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer">模型授權</a></p>
+        <h2>Stem、EQ 與外掛</h2>
+        <p>在「單曲」按 Stem，選要保留的聲部後按「套用整首」，可在同一排「還原原音」。多軌可選取方塊，從右側「讀取 Stem」分離該片段。兩種方式都可在本機處理人聲、旋律、Bass 和鼓。內附 Quality 模型限非商業使用。<a href="https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer">模型授權</a></p>
         <p>每軌可靜音、Solo、看音量表。切到 DJ 控制可調高、中、低頻 EQ、濾波和音量，並可重置 EQ。拖曳 DJ 面板右緣可調寬度，旋鈕跟著縮放。同軌有多首歌時，點方塊會顯示該方塊的 BPM。波形基準線可在齒輪切換。</p>
         <p>多軌工具列的 <strong>LR</strong> 會顯示方塊的藍色聲道平衡線。拖動未加點的線可調整整個方塊。點一下可加平衡點，再往上拖偏左、往下拖偏右。可用右鍵移除平衡點。試聽與匯出都會套用聲道平衡。</p>
-        <p>片尾可選 Echo Out、Reverb Out 和 Vinyl Brake，預設關閉。可調拍數、強度與各 Stem 的路由。音軌 FX 裡有內建 mda VST3，另支援系統 Audio Unit 與已安裝的相容 VST3。Ozone、RX 等商用外掛需在該 Mac 安裝及授權。</p>
+        <p class="pro-only">單曲和多軌的「持續效果」可以選擇效果路由。亮起的聲部會套用效果，其餘聲部保留乾聲。強度和乾／濕可獨立調整。回聲、Tremolo 和 Gate 可以依 BPM 選 1、1/2、1/4、1/8 拍，也可與片尾效果同時使用。</p>
+        <p class="pro-only">「片尾效果」可選 Echo Out、Reverb Out 和 Vinyl Brake，預設關閉。拍數、乾／濕比例與四個聲部的路由直接顯示在右側。</p>
+        <p>音軌 FX 裡有內建 mda VST3，另支援系統 Audio Unit 與已安裝的相容 VST3。Ozone、RX 等商用外掛需在該 Mac 安裝及授權。</p>
+      </section>
+      <section id="mixer">
+        <h2>混音器</h2>
+        <p>切到上方「混音器」，每軌有 BPM、EQ、濾波、FX、音量推桿、左右電平、靜音及 Solo。音軌內有不同歌曲時，先在多軌剪輯選取要調 BPM 的方塊。每軌與 Main Out 都可直接輸入 0–150% 音量。</p>
+        <p>Main Out 的 FX 可選已安裝的 Audio Unit。外掛提供原生介面時，可從同一個選單開啟並套用設定。</p>
+      </section>
+      <section id="mastering" class="pro-only">
+        <p>「單曲」工具列下排從左到右可展開拍格校正、Stem 和持續效果。單曲調音與 Main Out 各有自己的設定。</p>
+        <h2>多軌混音後的總輸出（Main Out）</h2>
+        <p>上方切到「調音」。選「單曲調音」後可挑歌，選「總輸出調音」會處理多軌混音後的 Main Out。兩個工作區都提供 EQ、音場、壓縮和峰值限制器。播放時顯示對應訊號的頻譜、Peak、RMS 與立體聲相位圖，也能切換「調音前／調音後」比較。</p>
+        <p>單曲與總輸出調音都能按「自動分析」，根據目前的歌曲或混音提出動態與峰值建議。齒輪可選目標、強度、分析整段或從播放頭起算。按「套用建議」才更新調音設定，也可用復原回到原設定。「調音前／調音後」可切換試聽。</p>
       </section>
       <section id="shortcuts">
         <h2>快捷鍵</h2>
@@ -121,6 +153,7 @@
           <thead><tr><th scope="col">按鍵</th><th scope="col">操作</th></tr></thead>
           <tbody>
             <tr><td><kbd>Space</kbd></td><td>播放／暫停</td></tr>
+            <tr><td><kbd>L</kbd></td><td>切換循環播放</td></tr>
             <tr><td><kbd>0</kbd> <kbd>+</kbd> <kbd>−</kbd></td><td>切換單曲與多軌、放大／縮小目前時間軸或波形</td></tr>
             <tr><td><kbd>V</kbd> <kbd>R</kbd> <kbd>Q</kbd> <kbd>B</kbd> <kbd>E</kbd></td><td>多軌指標、切刀、拉伸、框選、音量線</td></tr>
             <tr><td><kbd>S</kbd> <kbd>M</kbd> <kbd>⇧M</kbd></td><td>吸附、加標記、加時間軸標記</td></tr>
@@ -128,16 +161,24 @@
             <tr><td><kbd>⌘Z</kbd> <kbd>⌘⇧Z</kbd> <kbd>Delete</kbd></td><td>復原、重做、刪除</td></tr>
           </tbody>
         </table>
-        <h3>Adobe Audition 和 djay Pro</h3>
-        <p>到齒輪的「快捷鍵配置」切換。Audition 配置加入 <kbd>1</kbd>、<kbd>Home</kbd>／<kbd>End</kbd>、<kbd>⌘←</kbd>／<kbd>⌘→</kbd> 和 <kbd>⌘K</kbd>。djay 配置可用 <kbd>3</kbd>／<kbd>4</kbd> 跳拍、<kbd>⌥2</kbd> 設第一拍，單曲用 <kbd>Q</kbd>、<kbd>W</kbd>、<kbd>E</kbd>、<kbd>R</kbd>、<kbd>T</kbd> 跳 Cue，配合 <kbd>⌥</kbd> 儲存。<a href="https://github.com/djsoung/beatblocks-studio#快捷鍵">完整的配置對照</a></p>
+        <p class="pro-only">在「編曲」可用 <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd>、<kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> <kbd>R</kbd>、<kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> <kbd>F</kbd>、<kbd>Z</kbd> <kbd>X</kbd> <kbd>C</kbd> <kbd>V</kbd>，從上到下對應四排 Pad。按鍵可選取 Pad，已有取樣就會試聽。</p>
+        <p>齒輪設定裡的「快捷鍵說明」會顯示完整按鍵對照。</p>
       </section>
       <section id="session">
         <h2>儲存與匯出</h2>
-        <p>左側「檔案」可開啟、儲存、另存及查找最近開啟項目。分享 Session 時，請一起移動同名專案資料夾及其中的 Backup、Conformed Files、Imported Files、Merged Files。</p>
+        <p class="lite-only">Lite 可開啟 PRO 的專案。若要使用其中的編曲、持續效果、片尾效果或調音設定，請在 PRO 開啟。</p>
+        <p>第一次儲存或另存時，可選將音檔複製到專案的 <strong>Conformed Files</strong>，或保留音檔原位。預設選項可從設定調整。要把專案帶到另一台 Mac，可以選複製音檔並一起移動整個同名專案資料夾。</p>
+        <p>有尚未儲存的變更時，預設每 5 分鐘寫入自動備份，保留最近 10 份。可在設定調整間隔、份數和資料夾，備份會存入 <strong>Backup</strong>。要還原時，從左側「檔案」選「開啟自動備份…」。未儲存的變更會在關閉視窗或離開 App 前提示。</p>
+        <p>設定的「聲音輸出裝置」可指定 BeatBlocks 的播放裝置，也可跟隨系統預設。</p>
         <p>從「輸出」選 WAV 或 MP3 320 kbps、整個 Session 或選取範圍。可指定位置、取樣率、聲道，以及 WAV 位元深度。Stem 分離與匯出都在這台 Mac 處理。</p>
       </section>
     </main>
   </div>
-  <footer><div class="shell"><a href="https://github.com/djsoung/beatblocks-studio">原始碼與發行紀錄</a></div></footer>
+  <footer>
+    <div class="shell credits">
+      <div class="producer">製作人 <a href="https://www.twstreetdance.com/"><img src="dj-soung-logo.png" width="1327" height="636" alt="DJ Soung"></a></div>
+      <a href="https://github.com/djsoung/beatblocks-studio">原始碼與發行紀錄</a>
+    </div>
+  </footer>
 </body>
 </html>

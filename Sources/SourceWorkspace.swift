@@ -6,24 +6,38 @@ struct SourceZoomRequest: Identifiable {
 }
 
 struct SourceWorkspace: View {
+    private enum InlineTool: Hashable {
+        case beatGrid, stems, continuousFX
+    }
+
     @ObservedObject var model: SessionModel
     let envelope: AudioEnvelope?
     let cursor: Double
     let focus: TimelineFocus?
     let zoomRequest: SourceZoomRequest?
     let onSeek: (Double) -> Void
+    let onRewind: () -> Void
+    let onTogglePlayback: () -> Void
+    let onMark: () -> Void
     @Binding var showDJControls: Bool
     let djSettings: SourceAuditionSettings
     let isOriginal: Bool
     let onOriginal: (Bool) -> Void
     let onDJChange: (SourceAuditionSettings) -> Void
+    let onOpenMastering: () -> Void
 
     @State private var zoom: Double?
     @State private var viewportFocus: TimelineFocus?
     @State private var focusPending = false
     @State private var measuredViewport: SourceWaveformViewport?
     @State private var sliderAnchor: TimelineFocus?
+    @State private var stemDraft: Set<StemPart>?
+    @State private var stemsOpen = false
+    @State private var continuousFXOpen = false
+    @State private var inlineToolToReveal: InlineTool?
+    @State private var insertEffectOpen = false
     @AppStorage("beatblocks.sourceBeatGridControls") private var showBeatGridControls = false
+    @AppStorage("beatblocks.sourcePlaybackFollow") private var playbackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.sourceQuantizationInterval") private var sourceQuantizationInterval: SourceQuantizationInterval = .eightBeats
     @AppStorage("beatblocks.sourceQuantizationLineWidth") private var sourceQuantizationLineWidth: SourceQuantizationLineWidth = .thin
 
@@ -32,6 +46,7 @@ struct SourceWorkspace: View {
     private let waveFill = BeatBlocksPalette.waveform
     private let jade = BeatBlocksPalette.cue
     private let tileWidth: Double = 768
+    private let rulerHeight: Double = 34
 
     var body: some View {
         Group {
@@ -44,31 +59,29 @@ struct SourceWorkspace: View {
                         header(for: source, scale: scale, limits: limits)
                             .frame(height: 43)
                         Divider()
-                        if showDJControls {
-                            SourceDJPanel(source: source, settings: djSettings,
-                                          isOriginal: isOriginal, onOriginal: onOriginal, onChange: onDJChange)
-                                .id(source.id)
-                                .disabled(model.busy != nil)
-                            Divider()
-                        }
-                        if showBeatGridControls {
-                            BeatGridControls(model: model, source: source, sourceCursor: cursor, layout: .strip)
-                                .id(source.id)
-                            Divider()
-                        }
+                        toolRail(for: source)
+                        Divider()
                         GeometryReader { plot in
                             waveform(for: source, in: plot.size, scale: scale, limits: limits)
                         }
+                        transportBar { zoomControls(for: source, scale: scale, limits: limits) }
                     }
                     .onChange(of: zoomRequest?.id) { _, _ in
                         if let zoomRequest {
                             resizeWaveform(to: scale * zoomRequest.factor, source: source, limits: limits)
                         }
                     }
+                    .onChange(of: cursor) { _, position in
+                        followPlayback(position, source: source, scale: scale)
+                    }
                 }
             } else {
-                ContentUnavailableView("尚未選取原曲", systemImage: "waveform",
-                                       description: Text("從左側音檔列表選一首歌。"))
+                VStack(spacing: 0) {
+                    ContentUnavailableView("尚未選取原曲", systemImage: "waveform",
+                                           description: Text("從左側音檔列表選一首歌。"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    transportBar { EmptyView() }
+                }
             }
         }
         .background(background)
@@ -78,8 +91,14 @@ struct SourceWorkspace: View {
             zoom = nil
             measuredViewport = nil
             sliderAnchor = nil
+            stemDraft = nil
+            stemsOpen = false
+            continuousFXOpen = false
+            inlineToolToReveal = nil
+            insertEffectOpen = false
             reveal(TimelineFocus(time: 0))
         }
+        .onChange(of: model.selectedSource?.wholeSongStemParts) { _, _ in stemDraft = nil }
     }
 
     private func header(for source: SourceMedia, scale: Double, limits: ClosedRange<Double>) -> some View {
@@ -100,22 +119,6 @@ struct SourceWorkspace: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            Button { showDJControls.toggle() } label: {
-                Label("DJ", systemImage: "slider.horizontal.3")
-                    .foregroundStyle(showDJControls ? BeatBlocksPalette.accent : BeatBlocksPalette.ink)
-            }
-            .controlSize(.small)
-            .disabled(model.busy != nil)
-            .accessibilityLabel("單曲 DJ 控制")
-            .accessibilityAddTraits(showDJControls ? .isSelected : [])
-            .help("切換單曲波形的 DJ 控制")
-            Button { showBeatGridControls.toggle() } label: {
-                Label("拍格校正", systemImage: "metronome")
-                    .foregroundStyle(showBeatGridControls ? BeatBlocksPalette.accent : BeatBlocksPalette.ink)
-            }
-            .controlSize(.small)
-            .accessibilityAddTraits(showBeatGridControls ? .isSelected : [])
-            .help("在波形上方顯示或隱藏拍格校正")
             SourceQuantizationMenu(interval: $sourceQuantizationInterval, lineWidth: $sourceQuantizationLineWidth)
             Button("整首", systemImage: "arrow.left.and.right") {
                 zoom = nil
@@ -124,7 +127,6 @@ struct SourceWorkspace: View {
             .controlSize(.small)
             .help("縮放至完整原曲")
             .disabled(scale <= limits.lowerBound)
-            zoomControls(for: source, scale: scale, limits: limits)
             Text("\(cursorLabel) / \(formatTime(source.duration))")
                 .font(.system(size: 11, design: .monospaced))
                 .monospacedDigit()
@@ -136,8 +138,267 @@ struct SourceWorkspace: View {
         .background(panel)
     }
 
+    private func toolRail(for source: SourceMedia) -> some View {
+        let progress = model.stemProgress.flatMap { $0.sourceID == source.id ? $0 : nil }
+        let showsContinuousFX = BuildEdition.isPro && continuousFXOpen
+        let toolRowHeight: CGFloat = showBeatGridControls || showsContinuousFX ? 77 : 64
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                sourceActions(for: source, progress: progress)
+                    .padding(.horizontal, 10)
+                    .fixedSize(horizontal: true, vertical: false)
+                if showDJControls {
+                    toolRailDivider
+                    ScrollView(.horizontal) {
+                        sourceDJStrip(for: source)
+                    }
+                    .defaultScrollAnchor(.leading)
+                } else {
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(height: showDJControls ? 77 : 42)
+            if showBeatGridControls || stemsOpen || showsContinuousFX {
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            if showBeatGridControls {
+                                BeatGridControls(model: model, source: source, sourceCursor: cursor, layout: .strip)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .id(source.id)
+                                    .id(InlineTool.beatGrid)
+                            }
+                            if stemsOpen {
+                                if showBeatGridControls { toolRailDivider }
+                                stemStrip(for: source, progress: progress)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .id(InlineTool.stems)
+                            }
+                            if showsContinuousFX {
+                                if showBeatGridControls || stemsOpen { toolRailDivider }
+                                continuousFXStrip
+                                    .id(InlineTool.continuousFX)
+                            }
+                        }
+                        .frame(height: toolRowHeight)
+                    }
+                    .defaultScrollAnchor(.leading)
+                    .task(id: inlineToolToReveal) {
+                        guard let inlineToolToReveal else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(inlineToolToReveal, anchor: .leading)
+                    }
+                }
+                .frame(height: toolRowHeight)
+            }
+        }
+        .font(.system(size: 10, weight: .medium))
+        .lineLimit(1)
+        .background(panel)
+    }
+
+    private var toolRailDivider: some View {
+        Rectangle().fill(BeatBlocksPalette.line).frame(width: 1, height: 45)
+            .accessibilityHidden(true)
+    }
+
+    private var continuousFXStrip: some View {
+        ClipContinuousFXControls(settings: djSettings.continuousFX, layout: .strip) {
+            var next = djSettings
+            next.continuousFX = $0
+            onDJChange(next)
+        }
+        .padding(.horizontal, 10)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(model.busy != nil)
+    }
+
+    private func toggleInline(_ tool: InlineTool, open: Binding<Bool>) {
+        open.wrappedValue.toggle()
+        if open.wrappedValue {
+            inlineToolToReveal = tool
+        } else if inlineToolToReveal == tool {
+            inlineToolToReveal = nil
+        }
+    }
+
+    private func sourceDJStrip(for source: SourceMedia) -> some View {
+        var controls = djSettings
+        controls.continuousFX = SourceAuditionSettings().continuousFX
+        controls.insertEffect = nil
+        controls.mastering = MasteringSettings()
+        return SourceDJPanel(source: source, settings: controls, isOriginal: isOriginal, onOriginal: onOriginal) {
+            var next = $0
+            next.continuousFX = djSettings.continuousFX
+            next.insertEffect = djSettings.insertEffect
+            next.mastering = djSettings.mastering
+            onDJChange(next)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .id(source.id)
+        .disabled(model.busy != nil)
+    }
+
+    private func sourceActions(for source: SourceMedia, progress: StemPreparationProgress?) -> some View {
+        HStack(spacing: 5) {
+            Button("拍格校正", systemImage: "metronome") {
+                toggleInline(.beatGrid, open: $showBeatGridControls)
+            }
+            .buttonStyle(EditorButton(primary: showBeatGridControls))
+            .accessibilityAddTraits(showBeatGridControls ? .isSelected : [])
+            .help("在波形上方顯示或隱藏拍格校正")
+            Button { toggleInline(.stems, open: $stemsOpen) } label: {
+                if progress != nil {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(verbatim: "Stem")
+                    }
+                } else {
+                    Label("Stem", systemImage: "waveform")
+                }
+            }
+            .buttonStyle(EditorButton(primary: stemsOpen || source.wholeSongStemParts != nil))
+            .accessibilityLabel("整首 Stem")
+            .accessibilityValue(progress.map { AppText.label($0.stageText) }
+                ?? AppText.label(source.wholeSongStemParts == nil ? "原音" : "已套用整首"))
+            .accessibilityAddTraits(stemsOpen ? .isSelected : [])
+            if BuildEdition.isPro {
+                Button("持續效果", systemImage: "waveform.path.ecg") {
+                    toggleInline(.continuousFX, open: $continuousFXOpen)
+                }
+                .buttonStyle(EditorButton(primary: continuousFXOpen || djSettings.continuousFX.enabled))
+                .accessibilityAddTraits(continuousFXOpen ? .isSelected : [])
+            }
+            Button { insertEffectOpen.toggle() } label: {
+                Label { Text(verbatim: "FX / VST") } icon: { Image(systemName: "puzzlepiece.extension") }
+            }
+            .buttonStyle(EditorButton(primary: insertEffectOpen || djSettings.insertEffect?.bypassed == false))
+            .accessibilityLabel("單曲外掛")
+            .popover(isPresented: $insertEffectOpen, arrowEdge: .bottom) {
+                InsertEffectPanel(title: "單曲外掛", selected: Binding(get: { djSettings.insertEffect }, set: {
+                    var next = djSettings
+                    next.insertEffect = $0
+                    onDJChange(next)
+                }), disabled: model.busy != nil)
+            }
+            if BuildEdition.isPro {
+                Button("單曲調音", systemImage: "dial.medium", action: onOpenMastering)
+                    .buttonStyle(EditorButton(primary: djSettings.mastering.isActive))
+                    .disabled(model.busy != nil)
+            }
+            Button("DJ", systemImage: "slider.horizontal.3") { showDJControls.toggle() }
+                .buttonStyle(EditorButton(primary: showDJControls))
+                .accessibilityLabel("單曲 DJ 控制")
+                .accessibilityAddTraits(showDJControls ? .isSelected : [])
+                .help("切換單曲波形的 DJ 控制")
+        }
+    }
+
+    private func stemStrip(for source: SourceMedia, progress: StemPreparationProgress?) -> some View {
+        let selection = stemDraft ?? source.wholeSongStemParts
+        let parts = selection ?? []
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                ForEach([StemPart.vocals, .drums, .bass, .melody], id: \.self) { part in
+                    stemButton(part, selected: parts.contains(part)) {
+                        var next = parts
+                        if !next.insert(part).inserted { next.remove(part) }
+                        stemDraft = next
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                Button("套用整首") {
+                    guard let selection else { return }
+                    if selection.count == StemPart.allCases.count { stemDraft = nil }
+                    model.setSourceStemParts(selection, for: source.id)
+                }
+                .buttonStyle(EditorButton(primary: true))
+                .disabled(selection == nil)
+                Button("還原原音") {
+                    stemDraft = nil
+                    model.restoreSourceStems(for: source.id)
+                }
+                .buttonStyle(EditorButton())
+                .disabled(source.wholeSongStemParts == nil && stemDraft == nil)
+                if let progress {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(AppText.label(progress.stageText)).lineLimit(1)
+                            if let fraction = progress.fraction {
+                                Text(fraction.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
+                            }
+                        }
+                        ProgressView(value: progress.fraction)
+                    }
+                    .frame(width: 125, alignment: .leading)
+                    .controlSize(.mini)
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                } else if stemDraft == nil {
+                    Text(AppText.label(source.wholeSongStemParts == nil ? "原音" : "已套用整首"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .disabled(model.busy != nil)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("整首 Stem")
+    }
+
+    private func stemButton(_ part: StemPart, selected: Bool, action: @escaping () -> Void) -> some View {
+        let title: String
+        let symbol: String
+        switch part {
+        case .vocals: (title, symbol) = ("人聲", "mic")
+        case .drums: (title, symbol) = ("鼓聲", "metronome")
+        case .bass: (title, symbol) = ("Bass", "waveform")
+        case .melody: (title, symbol) = ("旋律", "music.note")
+        }
+        let label = AppText.label(title)
+        return Button(action: action) {
+            Label(label, systemImage: symbol)
+                .fixedSize()
+        }
+        .buttonStyle(EditorButton(primary: selected))
+        .accessibilityLabel(AppText.format("保留%@聲部", label))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func transportBar<Zoom: View>(@ViewBuilder zoom: () -> Zoom) -> some View {
+        let transportDisabled = model.selectedSource == nil || model.busy != nil
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 10) {
+                Group {
+                    Button("回到原曲開頭", systemImage: "backward.end.fill", action: onRewind)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(EditorButton())
+                    Button(AppText.label(model.playing ? "暫停原曲" : "播放原曲"),
+                           systemImage: model.playing ? "pause.fill" : "play.fill", action: onTogglePlayback)
+                        .buttonStyle(EditorButton(primary: true))
+                    PlaybackLoopButton(model: model)
+                    Text(formatTime(cursor, precise: true))
+                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                }
+                .disabled(transportDisabled)
+                Spacer(minLength: 3).layoutPriority(-1)
+                zoom()
+                Button("加歌曲標記", systemImage: "bookmark", action: onMark)
+                    .buttonStyle(EditorButton())
+                    .disabled(transportDisabled)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 55)
+            .background(panel)
+        }
+    }
+
     private func zoomControls(for source: SourceMedia, scale: Double, limits: ClosedRange<Double>) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Button("縮小原曲波形", systemImage: "minus.magnifyingglass") {
                 resizeWaveform(to: scale / TimelineZoom.buttonFactor, source: source, limits: limits)
             }
@@ -152,8 +413,10 @@ struct SourceWorkspace: View {
                     Text("原曲波形縮放")
                 }
                 .labelsHidden()
-                .frame(width: 91)
+                .frame(minWidth: 152, idealWidth: 245, maxWidth: 340)
                 .accessibilityLabel("原曲波形縮放")
+                .accessibilityValue(Text(verbatim: String(format: "%.2g pt/s", scale)))
+                .help("點波形移動播放頭。用滑鼠滾輪或觸控板捏合縮放。")
             }
             Button("放大原曲波形", systemImage: "plus.magnifyingglass") {
                 resizeWaveform(to: scale * TimelineZoom.buttonFactor, source: source, limits: limits)
@@ -161,7 +424,8 @@ struct SourceWorkspace: View {
             .disabled(scale >= limits.upperBound)
         }
         .labelStyle(.iconOnly)
-        .controlSize(.small)
+        .buttonStyle(.borderless)
+        .font(.system(size: 11, weight: .medium))
         .help("縮放原曲波形")
     }
 
@@ -185,6 +449,17 @@ struct SourceWorkspace: View {
         reveal(TimelineFocus(time: anchor.time, scale: targetScale, viewportFraction: anchor.viewportFraction))
     }
 
+    private func followPlayback(_ position: Double, source: SourceMedia, scale: Double) {
+        guard playbackFollow != .off, model.playing, model.previewingSource, model.seratoPreviewURL == nil,
+              !focusPending, let viewport = measuredViewport, viewport.source == source.id,
+              viewport.scale == scale else { return }
+        let visible = TimelineVisibleRange(start: viewport.documentStart / scale, duration: viewport.width / scale,
+                                           pointsPerSecond: scale)
+        if let focus = playbackFollow.focus(at: position, viewport: visible, documentDuration: source.duration + 92 / scale) {
+            reveal(focus)
+        }
+    }
+
     private func waveform(for source: SourceMedia, in viewport: CGSize, scale: Double,
                           limits: ClosedRange<Double>) -> some View {
         let sourceWidth = source.duration * scale
@@ -203,7 +478,7 @@ struct SourceWorkspace: View {
             background
                 .frame(width: width, height: height)
                 .overlay(alignment: .topLeading) {
-                    panel.frame(height: 34)
+                    panel.frame(height: rulerHeight)
                 }
                 .overlay(alignment: .topLeading) {
                     ZStack(alignment: .topLeading) {
@@ -219,7 +494,10 @@ struct SourceWorkspace: View {
                     .allowsHitTesting(false)
                 }
             .contentShape(Rectangle())
-            .gesture(SpatialTapGesture().onEnded { onSeek(bounded($0.location.x / scale, to: source.duration)) })
+            .gesture(SpatialTapGesture().onEnded { event in
+                guard model.sourceID == source.id else { return }
+                onSeek(bounded(event.location.x / scale, to: source.duration))
+            })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("原曲波形")
             .accessibilityValue(sourceTimeLabel(playhead, scale: scale))
@@ -273,7 +551,7 @@ struct SourceWorkspace: View {
         let activeWidth = max(0, min(width, sourceWidth - offset))
         return VStack(spacing: 0) {
             ruler(offset: offset, width: width, scale: scale, duration: source.duration)
-                .frame(height: 34)
+                .frame(height: rulerHeight)
             ZStack(alignment: .leading) {
                 background
                 if activeWidth > 0 {

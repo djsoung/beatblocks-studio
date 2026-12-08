@@ -5,10 +5,27 @@ import Foundation
 struct SongAudio: Sendable {
     let sampleRate: Double
     let channels: [[Float]]
+    fileprivate let identity = UUID()
 
     var duration: Double {
         guard sampleRate.isFinite, sampleRate > 0 else { return 0 }
         return Double(channels.first?.count ?? 0) / sampleRate
+    }
+}
+
+struct FadeCurve {
+    static func clampedBend(_ bend: Double) -> Double {
+        bend.isFinite ? min(1, max(-1, bend)) : 0
+    }
+
+    static func progress(_ fraction: Double, bend: Double) -> Double {
+        guard fraction.isFinite else { return 0 }
+        return ramp(min(1, max(0, fraction)), bend: clampedBend(bend))
+    }
+
+    fileprivate static func ramp<T: BinaryFloatingPoint>(_ fraction: T, bend: T) -> T {
+        let adjusted = fraction + bend * fraction * (1 - fraction)
+        return adjusted * adjusted * (3 - 2 * adjusted)
     }
 }
 
@@ -20,9 +37,11 @@ struct RenderClip: Sendable {
     let crossfade: Double
     let rate: Double
     let preservePitch: Bool
+    let fadeInBend: Double
+    let fadeOutBend: Double
 
     init(start: Double, end: Double, fadeIn: Double, fadeOut: Double, crossfade: Double,
-         rate: Double = 1, preservePitch: Bool = true) {
+         rate: Double = 1, preservePitch: Bool = true, fadeInBend: Double = 0, fadeOutBend: Double = 0) {
         self.start = start
         self.end = end
         self.fadeIn = fadeIn
@@ -30,6 +49,8 @@ struct RenderClip: Sendable {
         self.crossfade = crossfade
         self.rate = rate
         self.preservePitch = preservePitch
+        self.fadeInBend = FadeCurve.clampedBend(fadeInBend)
+        self.fadeOutBend = FadeCurve.clampedBend(fadeOutBend)
     }
 }
 
@@ -37,6 +58,14 @@ struct TimelineFade: Sendable {
     let start: Double
     let end: Double
     let fadeIn: Bool
+    let bend: Double
+
+    init(start: Double, end: Double, fadeIn: Bool, bend: Double = 0) {
+        self.start = start
+        self.end = end
+        self.fadeIn = fadeIn
+        self.bend = FadeCurve.clampedBend(bend)
+    }
 }
 
 enum ClipOutPreset: String, Codable, CaseIterable, Sendable {
@@ -85,6 +114,47 @@ struct ClipOutEffect: Sendable, Equatable {
         case .vinylBrake: return 0
         }
     }
+}
+
+enum ClipContinuousPreset: String, Codable, CaseIterable, Sendable {
+    case echo, pingPong, tapeEcho
+    case reverb, roomReverb, plateReverb
+    case lowPass, highPass, bandPass
+    case chorus, flanger, phaser
+    case tremolo, gate
+    case bitCrusher, overdrive
+
+    var usesBeatDivision: Bool {
+        switch self {
+        case .echo, .pingPong, .tapeEcho, .tremolo, .gate: return true
+        default: return false
+        }
+    }
+}
+
+struct ClipContinuousSettings: Codable, Equatable, Sendable {
+    var preset: ClipContinuousPreset = .echo
+    var enabled = false
+    var division: ClipOutBeatDivision = .half
+    var strength = 0.55
+    var wet = 0.35
+    /// A missing route uses the full mix. An empty route leaves every stem dry.
+    var route: Set<StemPart>? = nil
+
+    var audible: Bool { enabled && strength > 0 && wet > 0 && route?.isEmpty != true }
+
+    var normalized: Self {
+        var settings = self
+        settings.strength = strength.isFinite ? min(1, max(0, strength)) : Self().strength
+        settings.wet = wet.isFinite ? min(1, max(0, wet)) : Self().wet
+        if route?.count == StemPart.allCases.count { settings.route = nil }
+        return settings
+    }
+}
+
+struct ClipContinuousEffect: Sendable {
+    let settings: ClipContinuousSettings
+    let beatLength: Double
 }
 
 struct ClipGainPoint: Identifiable, Codable, Equatable, Sendable {
@@ -266,11 +336,13 @@ struct ClipPanEnvelope: Sendable {
 
 struct MixClip: Sendable {
     let audio: SongAudio
+    let additionalAudio: [SongAudio]
     let clip: RenderClip
     let position: Double
     let gain: Float
     let timelineFades: [TimelineFade]
     let outEffect: ClipOutEffect?
+    let continuousEffect: ClipContinuousEffect?
     let trackID: UUID?
     let preserveHeadroom: Bool
     let djMixer: TrackDJMixer
@@ -281,13 +353,16 @@ struct MixClip: Sendable {
     init(audio: SongAudio, clip: RenderClip, position: Double, gain: Float,
          timelineFades: [TimelineFade] = [], outEffect: ClipOutEffect? = nil, trackID: UUID? = nil,
          preserveHeadroom: Bool = false, djMixer: TrackDJMixer = TrackDJMixer(),
-         gainPoints: [ClipGainPoint] = [], pan: Double = 0, panPoints: [ClipPanPoint] = []) {
+         gainPoints: [ClipGainPoint] = [], pan: Double = 0, panPoints: [ClipPanPoint] = [],
+         continuousEffect: ClipContinuousEffect? = nil, additionalAudio: [SongAudio] = []) {
         self.audio = audio
+        self.additionalAudio = additionalAudio
         self.clip = clip
         self.position = position
         self.gain = gain
         self.timelineFades = timelineFades
         self.outEffect = outEffect
+        self.continuousEffect = continuousEffect
         self.trackID = trackID
         self.preserveHeadroom = preserveHeadroom
         self.djMixer = djMixer.normalized
@@ -364,6 +439,8 @@ enum AudioIO {
         let length: Int
         let fadeIn: Int
         let fadeOut: Int
+        let fadeInBend: Float
+        let fadeOutBend: Float
         let incomingOverlap: Int
         let rate: Double
         let preservePitch: Bool
@@ -397,13 +474,14 @@ enum AudioIO {
         let start: Double
         let end: Double
         let fadeIn: Bool
+        let bend: Float
 
         func gain(at frame: Int) -> Float {
             let time = Double(frame)
             if time <= start { return fadeIn ? 0 : 1 }
             if time >= end { return fadeIn ? 1 : 0 }
             let progress = Float((time - start) / (end - start))
-            let ramp = progress * progress * (3 - 2 * progress)
+            let ramp = FadeCurve.ramp(progress, bend: bend)
             return fadeIn ? ramp : 1 - ramp
         }
     }
@@ -541,13 +619,83 @@ enum AudioIO {
         return Double(length) / audio.sampleRate
     }
 
-    static func mix(_ clips: [MixClip], to url: URL, floatingPointOutput: Bool = false) throws -> Double {
-        try mix(clips, to: url, collectTrackLevels: false, floatingPoint: floatingPointOutput).duration
+    static func mix(_ clips: [MixClip], to url: URL, floatingPointOutput: Bool = false,
+                    preserveHeadroom: Bool = false) throws -> Double {
+        try mix(clips, to: url, collectTrackLevels: false, floatingPoint: floatingPointOutput,
+                protectPeaks: !floatingPointOutput || !preserveHeadroom).duration
     }
 
-    static func mixWithTrackLevels(_ clips: [MixClip], to url: URL) throws
+    static func mixWithTrackLevels(_ clips: [MixClip], to url: URL, floatingPointOutput: Bool = false,
+                                   preserveHeadroom: Bool = false) throws
         -> (duration: Double, levels: [UUID: TrackLevelEnvelope]) {
-        try mix(clips, to: url, collectTrackLevels: true)
+        try mix(clips, to: url, collectTrackLevels: true, floatingPoint: floatingPointOutput,
+                protectPeaks: !floatingPointOutput || !preserveHeadroom)
+    }
+
+    static func writeFloatingMix(_ audio: SongAudio, to url: URL) throws {
+        let channels = audio.channels
+        guard channels.count == 2, supportedRate(audio.sampleRate),
+              let frames = channels.first?.count, channels[1].count == frames else {
+            throw AudioError.unsupportedFormat
+        }
+        guard frames > 0 else { throw AudioError.emptyAudio }
+        guard frames <= maximumSamples / 2 else { throw AudioError.fileTooLarge }
+        try writeAtomically(to: url) { stage in
+            let file = try makeWaveFile(to: stage, sampleRate: audio.sampleRate, channels: 2, floatingPoint: true)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: blockCapacity),
+                  let output = buffer.floatChannelData else { throw AudioError.unsupportedFormat }
+            let capacity = Int(blockCapacity)
+            try channels[0].withUnsafeBufferPointer { left in
+                try channels[1].withUnsafeBufferPointer { right in
+                    guard let leftStart = left.baseAddress, let rightStart = right.baseAddress else {
+                        throw AudioError.emptyAudio
+                    }
+                    for offset in stride(from: 0, to: frames, by: capacity) {
+                        try Task.checkCancellation()
+                        let count = min(capacity, frames - offset)
+                        output[0].update(from: leftStart + offset, count: count)
+                        output[1].update(from: rightStart + offset, count: count)
+                        buffer.frameLength = AVAudioFrameCount(count)
+                        try file.write(from: buffer)
+                    }
+                }
+            }
+        }
+    }
+
+    static func applyMainGain(_ gain: Double, to url: URL, floatingPointOutput: Bool, protectPeaks: Bool) throws {
+        let input = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let format = input.processingFormat
+        let length = input.length
+        guard (0...1.5).contains(gain), format.channelCount == 2, supportedRate(format.sampleRate),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: blockCapacity),
+              let channels = buffer.floatChannelData else { throw AudioError.unsupportedFormat }
+        guard length > 0 else { throw AudioError.emptyAudio }
+        guard length <= AVAudioFramePosition(maximumSamples / 2) else { throw AudioError.fileTooLarge }
+
+        let multiplier = Float(gain)
+        var peakProtection = StereoPeakProtection(sampleRate: format.sampleRate)
+        try writeAtomically(to: url) { stage in
+            let output = try makeWaveFile(to: stage, sampleRate: format.sampleRate, channels: 2,
+                                          floatingPoint: floatingPointOutput)
+            while input.framePosition < length {
+                try Task.checkCancellation()
+                let remaining = length - input.framePosition
+                let requested = AVAudioFrameCount(min(AVAudioFramePosition(blockCapacity), remaining))
+                try input.read(into: buffer, frameCount: requested)
+                let frames = Int(buffer.frameLength)
+                guard frames > 0 else { throw AudioError.emptyAudio }
+                for channel in 0..<2 {
+                    let samples = channels[channel]
+                    for frame in 0..<frames {
+                        let value = samples[frame] * multiplier
+                        samples[frame] = value.isFinite ? value : 0
+                    }
+                }
+                if protectPeaks { peakProtection.apply(to: channels, frames: frames) }
+                try output.write(from: buffer)
+            }
+        }
     }
 
     static func mixPluginInput(_ clips: [MixClip], to url: URL) throws -> Double {
@@ -555,28 +703,69 @@ enum AudioIO {
                 applyDJMixer: false).duration
     }
 
+    /// Checks a mix against the same limits, frame rounding and effect tails as rendering, without writing audio.
+    /// Returns the length `mix` would write, in seconds.
+    @discardableResult
+    static func validateMix(_ clips: [MixClip]) throws -> Double {
+        let plan = try mixFrames(clips)
+        return Double(plan.map(\.end).max() ?? 0) / mixRate
+    }
+
     private static func mix(_ clips: [MixClip], to url: URL, collectTrackLevels: Bool,
                             floatingPoint: Bool = false, protectPeaks: Bool = true, applyDJMixer: Bool = true) throws
         -> (duration: Double, levels: [UUID: TrackLevelEnvelope]) {
+        let plan = try mixFrames(clips)
+        let length = plan.map(\.end).max() ?? 0
+        let trackIDs = collectTrackLevels ? Set(plan.compactMap { $0.item.trackID }) : []
+        let meters = trackIDs.isEmpty ? nil : TrackLevelCollector(trackIDs: trackIDs, totalFrames: length)
+        var processors: [UUID: TrackDJProcessor] = [:]
+        if applyDJMixer {
+            for item in clips where item.gain > 0 && !item.djMixer.isNeutral {
+                guard let id = item.trackID, processors[id] == nil else { continue }
+                processors[id] = TrackDJProcessor(item.djMixer, sampleRate: mixRate)
+            }
+        }
+        try writeAtomically(to: url) {
+            try writeMix(plan, length: length, to: $0, meters: meters, processors: processors,
+                         floatingPoint: floatingPoint, protectPeaks: protectPeaks)
+        }
+        return (Double(length) / mixRate, meters?.envelopes() ?? [:])
+    }
+
+    private static func mixFrames(_ clips: [MixClip]) throws -> [MixFrames] {
         guard !clips.isEmpty, clips.count <= maximumClips else { throw AudioError.invalidClips }
         let frameLimit = maximumSamples / 2
         let durationLimit = Double(frameLimit) / mixRate
-        let plan: [MixFrames] = try clips.map { item in
+        return try clips.map { item in
             let channels = item.audio.channels
             guard (1...8).contains(channels.count), supportedRate(item.audio.sampleRate),
                   let frames = channels.first?.count,
                   channels.allSatisfy({ $0.count == frames }) else { throw AudioError.unsupportedFormat }
             guard frames > 0 else { throw AudioError.emptyAudio }
             guard frames <= maximumSamples / channels.count else { throw AudioError.fileTooLarge }
+            guard item.additionalAudio.count < StemPart.allCases.count else { throw AudioError.invalidClips }
+            var availableFrames = frames
+            for additional in item.additionalAudio {
+                guard channels.count <= 2, additional.channels.count == channels.count,
+                      additional.sampleRate == item.audio.sampleRate,
+                      let count = additional.channels.first?.count,
+                      additional.channels.allSatisfy({ $0.count == count }) else {
+                    throw AudioError.unsupportedFormat
+                }
+                guard count > 0 else { throw AudioError.emptyAudio }
+                guard count <= maximumSamples / channels.count else { throw AudioError.fileTooLarge }
+                availableFrames = min(availableFrames, count)
+            }
             guard item.position.isFinite, item.position >= 0, item.position <= durationLimit,
                   item.gain.isFinite, (0...64).contains(item.gain) else { throw AudioError.invalidClips }
 
             let range = RenderClip(
                 start: item.clip.start, end: item.clip.end,
                 fadeIn: item.clip.fadeIn, fadeOut: item.clip.fadeOut, crossfade: 0,
-                rate: item.clip.rate, preservePitch: item.clip.preservePitch
+                rate: item.clip.rate, preservePitch: item.clip.preservePitch,
+                fadeInBend: item.clip.fadeInBend, fadeOutBend: item.clip.fadeOutBend
             )
-            let source = try makePlan([range], sampleRate: item.audio.sampleRate, frameCount: frames)[0]
+            let source = try makePlan([range], sampleRate: item.audio.sampleRate, frameCount: availableFrames)[0]
             let length = max(1, Int((Double(source.sourceLength) * mixRate
                                      / (item.audio.sampleRate * source.rate)).rounded()))
             let position = Int((item.position * mixRate).rounded())
@@ -587,7 +776,8 @@ enum AudioIO {
                     throw AudioError.invalidClips
                 }
                 // Keep fractional frame boundaries so both halves evaluate the same curve.
-                return FadeFrames(start: fade.start * mixRate, end: fade.end * mixRate, fadeIn: fade.fadeIn)
+                return FadeFrames(start: fade.start * mixRate, end: fade.end * mixRate, fadeIn: fade.fadeIn,
+                                  bend: Float(fade.bend))
             }
             let outEffect: OutFrames?
             if let effect = item.outEffect, effect.strength > 0, item.gain > 0 {
@@ -627,21 +817,6 @@ enum AudioIO {
                 outEffect: outEffect
             )
         }.sorted { $0.position < $1.position }
-        let length = plan.map(\.end).max() ?? 0
-        let trackIDs = collectTrackLevels ? Set(plan.compactMap { $0.item.trackID }) : []
-        let meters = trackIDs.isEmpty ? nil : TrackLevelCollector(trackIDs: trackIDs, totalFrames: length)
-        var processors: [UUID: TrackDJProcessor] = [:]
-        if applyDJMixer {
-            for item in clips where item.gain > 0 && !item.djMixer.isNeutral {
-                guard let id = item.trackID, processors[id] == nil else { continue }
-                processors[id] = TrackDJProcessor(item.djMixer, sampleRate: mixRate)
-            }
-        }
-        try writeAtomically(to: url) {
-            try writeMix(plan, length: length, to: $0, meters: meters, processors: processors,
-                         floatingPoint: floatingPoint, protectPeaks: protectPeaks)
-        }
-        return (Double(length) / mixRate, meters?.envelopes() ?? [:])
     }
 
     private static func writeAtomically(to url: URL, write: (URL) throws -> Void) throws {
@@ -693,6 +868,8 @@ enum AudioIO {
                 length: length,
                 fadeIn: limitedFrames(of: clip.fadeIn, sampleRate: sampleRate, maximum: length),
                 fadeOut: limitedFrames(of: clip.fadeOut, sampleRate: sampleRate, maximum: length),
+                fadeInBend: clip.fadeIn > 0 ? Float(clip.fadeInBend) : 0,
+                fadeOutBend: clip.fadeOut > 0 ? Float(clip.fadeOutBend) : 0,
                 incomingOverlap: overlap,
                 rate: clip.rate,
                 preservePitch: clip.preservePitch
@@ -755,8 +932,8 @@ enum AudioIO {
                 for channel in audio.channels.indices {
                     for frame in 0..<count {
                         let position = first + frame
-                        let inGain = edgeGain(distance: position - soloStart, frames: fadeIn)
-                        let outGain = edgeGain(distance: soloEnd - 1 - position, frames: fadeOut)
+                        let inGain = edgeGain(distance: position - soloStart, frames: fadeIn, bend: clip.fadeInBend)
+                        let outGain = edgeGain(distance: soloEnd - 1 - position, frames: fadeOut, bend: clip.fadeOutBend)
                         output[channel][frame] = sample(input[channel][frame]) * min(inGain, outGain)
                     }
                 }
@@ -800,10 +977,10 @@ enum AudioIO {
         defer { withExtendedLifetime(trackBuffer) {} }
 
         let processorOrder = processors.keys.sorted { $0.uuidString < $1.uuidString }
+        var pitchCache = PitchRenderCache(plan)
         var voices: [MixVoice] = []
         var nextVoice = 0
-        var masterGain: Float = 1
-        let release = Float(1 - exp(-1 / (mixRate * 0.05)))
+        var peakProtection = StereoPeakProtection(sampleRate: mixRate)
         let capacity = Int(blockCapacity)
         for first in stride(from: 0, to: length, by: capacity) {
             let end = min(length, first + capacity)
@@ -818,7 +995,8 @@ enum AudioIO {
                 let next = plan[nextVoice]
                 nextVoice += 1
                 if next.item.gain > 0 {
-                    voices.append(try MixVoice(next, outputFormat: format))
+                    let pitched = try pitchCache.audio(for: next, format: format)
+                    voices.append(try MixVoice(next, outputFormat: format, pitched: pitched))
                 }
             }
             if let trackOutput {
@@ -828,19 +1006,30 @@ enum AudioIO {
                 for voice in voices { try voice.accumulate(into: output, first: first, end: end) }
             }
 
-            if protectPeaks {
-                for index in 0..<count {
-                    let left = output[0][index]
-                    let right = output[1][index]
-                    let peak = max(abs(left), abs(right))
-                    let allowed: Float = peak > 1 ? 1 / peak : 1
-                    masterGain = min(allowed, masterGain + (1 - masterGain) * release)
-                    output[0][index] = sample(left * masterGain)
-                    output[1][index] = sample(right * masterGain)
-                }
-            }
+            if protectPeaks { peakProtection.apply(to: output, frames: count) }
             buffer.frameLength = AVAudioFrameCount(count)
             try file.write(from: buffer)
+        }
+    }
+
+    private struct StereoPeakProtection {
+        private let release: Float
+        private var gain: Float = 1
+
+        init(sampleRate: Double) {
+            release = Float(1 - exp(-1 / (sampleRate * 0.05)))
+        }
+
+        mutating func apply(to output: UnsafePointer<UnsafeMutablePointer<Float>>, frames: Int) {
+            for index in 0..<frames {
+                let left = output[0][index]
+                let right = output[1][index]
+                let peak = max(abs(left), abs(right))
+                let allowed: Float = peak > 1 ? 1 / peak : 1
+                gain = min(allowed, gain + (1 - gain) * release)
+                output[0][index] = AudioIO.sample(left * gain)
+                output[1][index] = AudioIO.sample(right * gain)
+            }
         }
     }
 
@@ -937,23 +1126,349 @@ enum AudioIO {
         }
     }
 
+    private struct ContinuousDelayLine {
+        private var samples: [Float]
+        private var index = 0
+
+        init(frames: Int) {
+            samples = Array(repeating: 0, count: max(1, frames))
+        }
+
+        var oldest: Float { samples[index] }
+
+        func delayed(by frames: Float) -> Float {
+            let bounded = min(Float(samples.count - 1), max(1, frames))
+            let whole = Int(bounded)
+            let fraction = bounded - Float(whole)
+            let recent = (index + samples.count - whole) % samples.count
+            let previous = recent > 0 ? recent - 1 : samples.count - 1
+            return samples[recent] + fraction * (samples[previous] - samples[recent])
+        }
+
+        mutating func comb(_ input: Float, feedback: Float) -> Float {
+            let delayed = oldest
+            push(input + delayed * feedback)
+            return delayed
+        }
+
+        mutating func allPass(_ input: Float) -> Float {
+            let output = oldest - 0.5 * input
+            push(input + 0.5 * output)
+            return output
+        }
+
+        mutating func push(_ sample: Float) {
+            samples[index] = sample
+            index += 1
+            if index == samples.count { index = 0 }
+        }
+    }
+
+    private struct ContinuousFXParameters {
+        let preset: ClipContinuousPreset
+        let strength: Float
+        let delayFrames: Int
+        let feedback: Float
+        let filterAlpha: Float
+        let extraFilterAlpha: Float
+        let phaseStep: Double
+        let crushResolution: Float
+        let crushHold: Int
+        let drive: Float
+        let driveOutputGain: Float
+
+        init(settings: ClipContinuousSettings, beatLength: Double) {
+            preset = settings.preset
+            strength = Float(settings.strength)
+            let beat = beatLength.isFinite && beatLength > 0 ? beatLength : 0.5
+            let period = min(4, max(0.010, beat * settings.division.multiplier))
+            delayFrames = Int((period * mixRate).rounded())
+
+            switch preset {
+            case .reverb: feedback = 0.36 + 0.48 * strength
+            case .roomReverb: feedback = 0.29 + 0.32 * strength
+            case .plateReverb: feedback = 0.47 + 0.46 * strength
+            case .tapeEcho: feedback = 0.80 * strength
+            default: feedback = 0.74 * strength
+            }
+
+            let cutoff: Double
+            switch preset {
+            case .highPass: cutoff = 42 * pow(125, settings.strength)
+            case .bandPass: cutoff = 420 * pow(16, settings.strength)
+            default: cutoff = 18_000 * pow(0.018, settings.strength)
+            }
+            filterAlpha = Self.alpha(cutoff)
+            extraFilterAlpha = Self.alpha(cutoff * 0.39)
+
+            let frequency: Double
+            switch preset {
+            case .tapeEcho: frequency = 0.53
+            case .chorus: frequency = 0.79
+            case .flanger: frequency = 0.27
+            case .phaser: frequency = 0.43
+            case .tremolo, .gate: frequency = 1 / period
+            default: frequency = 0
+            }
+            phaseStep = frequency / mixRate
+            crushResolution = pow(2, Float(15 - Int((strength * 13).rounded())))
+            crushHold = 1 + Int((22 * strength * strength).rounded())
+            drive = 1 + 15 * strength
+            driveOutputGain = 1 / tanh(drive)
+        }
+
+        private static func alpha(_ cutoff: Double) -> Float {
+            Float(1 - exp(-2 * Double.pi * cutoff / mixRate))
+        }
+    }
+
+    private struct ContinuousFXChannel {
+        private var delay: ContinuousDelayLine?
+        private var reverb: [ContinuousDelayLine] = []
+        private var diffusion: [ContinuousDelayLine] = []
+        private var phaseStages: [Float] = []
+        private var low: Float = 0
+        private var extraLow: Float = 0
+        private var lastPhaseOutput: Float = 0
+        private var heldSample: Float = 0
+        private var holdRemaining = 0
+
+        init(_ parameters: ContinuousFXParameters, right: Bool) {
+            switch parameters.preset {
+            case .echo, .pingPong:
+                delay = ContinuousDelayLine(frames: parameters.delayFrames)
+            case .tapeEcho:
+                delay = ContinuousDelayLine(frames: parameters.delayFrames + 40)
+            case .chorus:
+                delay = ContinuousDelayLine(frames: Int(0.028 * mixRate))
+            case .flanger:
+                delay = ContinuousDelayLine(frames: Int(0.009 * mixRate))
+            case .phaser:
+                phaseStages = Array(repeating: 0, count: 4)
+            case .reverb, .roomReverb, .plateReverb:
+                let spread = right ? 0.0011 : 0
+                let combs: [Double]
+                let allPasses: [Double]
+                switch parameters.preset {
+                case .roomReverb:
+                    combs = [0.0107, 0.0149, 0.0197, 0.0241]
+                    allPasses = [0.0021, 0.0011]
+                case .plateReverb:
+                    combs = [0.0323, 0.0379, 0.0463, 0.0577, 0.0613, 0.0691]
+                    allPasses = [0.0083, 0.0043, 0.0013]
+                default:
+                    combs = [0.0297, 0.0371, 0.0411, 0.0437]
+                    allPasses = [0.005, 0.0017]
+                }
+                reverb = combs.map { ContinuousDelayLine(frames: Int((($0 + spread) * mixRate).rounded())) }
+                diffusion = allPasses.map { ContinuousDelayLine(frames: Int((($0 + 0.3 * spread) * mixRate).rounded())) }
+            case .lowPass, .highPass, .bandPass, .tremolo, .gate, .bitCrusher, .overdrive:
+                break
+            }
+        }
+
+        var bounce: Float { delay?.oldest ?? 0 }
+
+        mutating func writeBounce(_ input: Float) {
+            delay?.push(input)
+        }
+
+        mutating func wetSample(_ input: Float, parameters p: ContinuousFXParameters, phase: Float) -> Float {
+            switch p.preset {
+            case .echo:
+                return delay?.comb(input, feedback: p.feedback) ?? 0
+            case .pingPong:
+                return input // Cross-channel feedback is processed by the stereo voice.
+            case .tapeEcho:
+                let delayOffset = Float(p.delayFrames) + 16 * p.strength * sin(2 * .pi * phase)
+                let delayed = delay?.delayed(by: delayOffset) ?? 0
+                low += 0.42 * (delayed - low)
+                let feedback = low * p.feedback
+                delay?.push(input + feedback / (1 + 0.7 * abs(feedback)))
+                return low
+            case .reverb, .roomReverb, .plateReverb:
+                var sample: Float = 0
+                for index in reverb.indices { sample += reverb[index].comb(input, feedback: p.feedback) }
+                sample /= Float(reverb.count)
+                for index in diffusion.indices { sample = diffusion[index].allPass(sample) }
+                return sample
+            case .lowPass, .highPass, .bandPass:
+                low += p.filterAlpha * (input - low)
+                if p.preset == .bandPass {
+                    extraLow += p.extraFilterAlpha * (low - extraLow)
+                    return low - extraLow
+                }
+                return p.preset == .lowPass ? low : input - low
+            case .chorus, .flanger:
+                let wave = 0.5 + 0.5 * sin(2 * .pi * phase)
+                let chorus = p.preset == .chorus
+                let seconds = chorus ? 0.010 + 0.012 * p.strength * wave
+                    : 0.00055 + 0.005 * p.strength * wave
+                let delayed = delay?.delayed(by: Float(mixRate) * seconds) ?? 0
+                delay?.push(input + (chorus ? 0 : delayed * 0.45 * p.strength))
+                return chorus ? 0.32 * input + 0.68 * delayed : (input + delayed) * 0.5
+            case .phaser:
+                let coefficient = 0.49 + 0.34 * p.strength * sin(2 * .pi * phase)
+                var sample = input + lastPhaseOutput * 0.31 * p.strength
+                for index in phaseStages.indices {
+                    let output = phaseStages[index] - coefficient * sample
+                    phaseStages[index] = sample + coefficient * output
+                    sample = output
+                }
+                lastPhaseOutput = sample
+                return (input + sample) * 0.5
+            case .tremolo:
+                let modulation = 0.5 - 0.5 * cos(2 * .pi * phase)
+                return input * (1 - p.strength * modulation)
+            case .gate:
+                // A short ramp at each gate edge prevents clicks on sustained material.
+                let edge = min(phase, 0.52 - phase)
+                let openness = min(1, max(0, edge * 28))
+                return input * (1 - p.strength * (1 - openness))
+            case .bitCrusher:
+                if holdRemaining == 0 {
+                    heldSample = (input * p.crushResolution).rounded() / p.crushResolution
+                    holdRemaining = p.crushHold
+                }
+                holdRemaining -= 1
+                return heldSample
+            case .overdrive:
+                return tanh(input * p.drive) * p.driveOutputGain
+            }
+        }
+    }
+
+    private final class ContinuousFXVoice {
+        private let parameters: ContinuousFXParameters
+        private let wet: Float
+        private var phase = 0.0
+        private var left: ContinuousFXChannel
+        private var right: ContinuousFXChannel
+
+        init?(_ effect: ClipContinuousEffect?) {
+            guard let effect else { return nil }
+            let settings = effect.settings.normalized
+            guard settings.audible else { return nil }
+
+            parameters = ContinuousFXParameters(settings: settings, beatLength: effect.beatLength)
+            wet = Float(settings.wet)
+            left = ContinuousFXChannel(parameters, right: false)
+            right = ContinuousFXChannel(parameters, right: true)
+        }
+
+        func process(_ input: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int) {
+            let p = parameters
+            let stereoSweep = p.preset == .tapeEcho || p.preset == .chorus || p.preset == .flanger || p.preset == .phaser
+            for index in 0..<count {
+                let dryLeft = input[0][index]
+                let dryRight = input[1][index]
+                let wetLeft: Float
+                let wetRight: Float
+                if p.preset == .pingPong {
+                    wetLeft = right.bounce
+                    wetRight = left.bounce
+                    left.writeBounce((dryLeft + dryRight) * 0.5 + wetLeft * p.feedback)
+                    right.writeBounce(wetRight * p.feedback)
+                } else {
+                    let currentPhase = Float(phase)
+                    let rightPhase = stereoSweep ? currentPhase + 0.25 : currentPhase
+                    wetLeft = left.wetSample(dryLeft, parameters: p, phase: currentPhase)
+                    wetRight = right.wetSample(dryRight, parameters: p, phase: rightPhase)
+                    phase += p.phaseStep
+                    if phase >= 1 { phase -= 1 }
+                }
+                input[0][index] = dryLeft + wet * (wetLeft - dryLeft)
+                input[1][index] = dryRight + wet * (wetRight - dryRight)
+            }
+        }
+    }
+
+    /// Stores only short repeated pitch renders. Voices still own their fades, processing and position.
+    private struct PitchRenderCache {
+        private static let maximumClipFrames = 192_000
+        private var remainingFrames = 1_048_576  // Eight MiB of stereo Float samples.
+        private var repeated: Set<Key> = []
+        private var rendered: [Key: [[Float]]] = [:]
+
+        private struct Key: Hashable {
+            let audioID: UUID
+            let additionalAudioIDs: [UUID]
+            let start: Int
+            let sourceLength: Int
+            let rate: Double
+            let headroom: Bool
+            let firstBlockFrames: Int
+
+            init?(_ clip: MixFrames) {
+                guard clip.source.rate != 1, clip.source.preservePitch, clip.item.gain > 0,
+                      clip.length <= PitchRenderCache.maximumClipFrames else { return nil }
+                audioID = clip.item.audio.identity
+                additionalAudioIDs = clip.item.additionalAudio.map(\.identity)
+                start = clip.source.start
+                sourceLength = clip.source.sourceLength
+                rate = clip.source.rate
+                headroom = clip.item.preserveHeadroom
+                // Match the streaming block shape: the AU can emit different samples at other block boundaries.
+                let capacity = Int(blockCapacity)
+                firstBlockFrames = min(clip.length, capacity - clip.position % capacity)
+            }
+        }
+
+        init(_ plan: [MixFrames]) {
+            var seen: Set<Key> = []
+            for clip in plan {
+                if let key = Key(clip), !seen.insert(key).inserted { repeated.insert(key) }
+            }
+        }
+
+        mutating func audio(for clip: MixFrames, format: AVAudioFormat) throws -> [[Float]]? {
+            guard !repeated.isEmpty, let key = Key(clip), repeated.contains(key) else { return nil }
+            if let cached = rendered[key] { return cached }
+            guard remainingFrames >= clip.length else {
+                repeated.remove(key)
+                return nil
+            }
+            let reader = try ClipReader(clip.item.audio, clip: clip.source, format: format,
+                                        preserveHeadroom: clip.item.preserveHeadroom,
+                                        additionalAudio: clip.item.additionalAudio)
+            var left = [Float](repeating: 0, count: clip.length)
+            var right = [Float](repeating: 0, count: clip.length)
+            var start = 0
+            while start < clip.length {
+                let capacity = start == 0 ? key.firstBlockFrames : Int(blockCapacity)
+                let count = min(capacity, clip.length - start)
+                let input = try reader.read(count)
+                left.withUnsafeMutableBufferPointer { $0.baseAddress?.advanced(by: start).update(from: input[0], count: count) }
+                right.withUnsafeMutableBufferPointer { $0.baseAddress?.advanced(by: start).update(from: input[1], count: count) }
+                start += count
+            }
+            let audio = [left, right]
+            rendered[key] = audio
+            remainingFrames -= clip.length
+            return audio
+        }
+    }
+
     private final class MixVoice {
         let plan: MixFrames
         private let reader: ClipReader
         private let gainEnvelope: ClipGainEnvelope?
         private let panEnvelope: ClipPanEnvelope?
+        private let continuousFX: ContinuousFXVoice?
         private var envelopeBuffer: [Float] = []
         private var rendered = 0
         private var outVoice: OutVoice?
 
-        init(_ plan: MixFrames, outputFormat: AVAudioFormat) throws {
+        init(_ plan: MixFrames, outputFormat: AVAudioFormat, pitched: [[Float]]?) throws {
             self.plan = plan
             self.reader = try ClipReader(plan.item.audio, clip: plan.source, format: outputFormat,
-                                         preserveHeadroom: plan.item.preserveHeadroom)
+                                         preserveHeadroom: plan.item.preserveHeadroom, pitched: pitched,
+                                         additionalAudio: plan.item.additionalAudio)
             let envelope = ClipGainEnvelope(plan.item.gainPoints)
             self.gainEnvelope = envelope.points.contains(where: { $0.decibels != 0 }) ? envelope : nil
             let balance = ClipPanEnvelope(plan.item.panPoints, basePan: plan.item.pan)
             self.panEnvelope = balance.isCentered ? nil : balance
+            self.continuousFX = plan.item.gain > 0 ? ContinuousFXVoice(plan.item.continuousEffect) : nil
             if gainEnvelope != nil {
                 envelopeBuffer = [Float](repeating: 1, count: Int(blockCapacity))
             }
@@ -966,6 +1481,7 @@ enum AudioIO {
             let dryCount = max(0, min(count, plan.length - rendered))
             if dryCount > 0 {
                 let input = try reader.read(dryCount)
+                continuousFX?.process(input, count: dryCount)
                 accumulateDry(input, into: destination, offset: offset, count: dryCount)
             }
             if let out = plan.outEffect {
@@ -1068,8 +1584,8 @@ enum AudioIO {
         }
 
         private func edgeEnvelope(at position: Int) -> Float {
-            let fadeIn = edgeGain(distance: position, frames: plan.fadeIn)
-            let fadeOut = edgeGain(distance: plan.length - 1 - position, frames: plan.fadeOut)
+            let fadeIn = edgeGain(distance: position, frames: plan.fadeIn, bend: plan.source.fadeInBend)
+            let fadeOut = edgeGain(distance: plan.length - 1 - position, frames: plan.fadeOut, bend: plan.source.fadeOutBend)
             return min(fadeIn, fadeOut)
         }
     }
@@ -1221,6 +1737,7 @@ enum AudioIO {
 
     private struct ClipSamples: Sendable {
         let channels: [[Float]]
+        let additionalChannels: [[[Float]]]
         let targetChannels: Int
         let start: Int
         let length: Int
@@ -1229,7 +1746,17 @@ enum AudioIO {
         func value(channel: Int, offset: Int) -> Float {
             guard offset < length else { return 0 }
             let frame = start + offset
-            let input = channels[min(channel, channels.count - 1)][frame]
+            let channelIndex = min(channel, channels.count - 1)
+            let input = channels[channelIndex][frame]
+            if !additionalChannels.isEmpty {
+                // Sum a shared FX input at read time without copying whole stem files.
+                var mixed = input.isFinite ? input : 0
+                for stem in additionalChannels {
+                    let sample = stem[channelIndex][frame]
+                    if sample.isFinite { mixed += sample }
+                }
+                return preserveHeadroom ? (mixed.isFinite ? mixed : 0) : sample(mixed)
+            }
             let value = preserveHeadroom ? (input.isFinite ? input : 0) : sample(input)
             guard targetChannels == 2, channels.count > 2 else { return value }
             var surround: Float = 0
@@ -1255,15 +1782,20 @@ enum AudioIO {
         private var converterInput: AVAudioPCMBuffer?
         private var converterOutput: AVAudioPCMBuffer?
         private var offlinePitch: OfflinePitch?
+        private let pitched: [[Float]]?
 
-        init(_ audio: SongAudio, clip: ClipFrames, format: AVAudioFormat, preserveHeadroom: Bool = false) throws {
+        init(_ audio: SongAudio, clip: ClipFrames, format: AVAudioFormat, preserveHeadroom: Bool = false,
+             pitched: [[Float]]? = nil, additionalAudio: [SongAudio] = []) throws {
             let channelCount = Int(format.channelCount)
-            samples = ClipSamples(channels: audio.channels, targetChannels: channelCount,
+            samples = ClipSamples(channels: audio.channels, additionalChannels: additionalAudio.map(\.channels),
+                                  targetChannels: channelCount,
                                   start: clip.start, length: clip.sourceLength, preserveHeadroom: preserveHeadroom)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: blockCapacity) else {
                 throw AudioError.unsupportedFormat
             }
             self.buffer = buffer
+            self.pitched = pitched
+            if pitched != nil { return }
             if clip.rate != 1, clip.preservePitch {
                 offlinePitch = try OfflinePitch(samples: samples, sampleRate: audio.sampleRate,
                                                 format: format, rate: clip.rate)
@@ -1289,7 +1821,16 @@ enum AudioIO {
             guard count > 0, count <= Int(buffer.frameCapacity), let output = buffer.floatChannelData else {
                 throw AudioError.unsupportedFormat
             }
-            if let offlinePitch {
+            if let pitched {
+                for channel in pitched.indices {
+                    pitched[channel].withUnsafeBufferPointer {
+                        if let start = $0.baseAddress {
+                            output[channel].update(from: start + inputPosition, count: count)
+                        }
+                    }
+                }
+                inputPosition += count
+            } else if let offlinePitch {
                 try offlinePitch.render(count, into: buffer)
             } else if let converter, let input = converterInput, let converted = converterOutput,
                       let convertedData = converted.floatChannelData {
@@ -1398,11 +1939,11 @@ enum AudioIO {
         return min(soloLength, requested == 0 ? min(automatic, soloLength / 2) : requested)
     }
 
-    private static func edgeGain(distance: Int, frames: Int) -> Float {
+    private static func edgeGain(distance: Int, frames: Int, bend: Float = 0) -> Float {
         guard distance < frames else { return 1 }
         guard frames > 1 else { return 0 }
         let progress = Float(distance) / Float(frames - 1)
-        return progress * progress * (3 - 2 * progress)
+        return FadeCurve.ramp(progress, bend: bend)
     }
 
     private static func sample(_ value: Float) -> Float {

@@ -3,7 +3,25 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 build="$root/build"
-product="BeatBlocks Studio"
+edition="${1:-pro}"
+case "$edition" in
+    pro)
+        product="BeatBlocks Studio PRO"
+        bundle_identifier="local.djsoung.beatblocks"
+        session_rank="Owner"
+        edition_flag="BEATBLOCKS_PRO"
+        ;;
+    lite)
+        product="BeatBlocks Studio Lite"
+        bundle_identifier="local.djsoung.beatblocks.lite"
+        session_rank="Alternate"
+        edition_flag="BEATBLOCKS_LITE"
+        ;;
+    *)
+        printf 'Usage: %s [pro|lite]\n' "$0" >&2
+        exit 2
+        ;;
+esac
 app="$build/$product.app"
 mkdir -p "$build"
 stage="$(mktemp -d "$build/.staging.XXXXXX")"
@@ -150,7 +168,7 @@ mkdir -p "$bundle/Contents/Resources/ThirdParty/LAME"
 /usr/bin/ditto "$lame_source" "$bundle/Contents/Resources/ThirdParty/LAME/$lame_archive"
 
 /usr/bin/swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 \
-    -parse-as-library -module-name BeatBlocks "$root"/Sources/*.swift \
+    -D "$edition_flag" -parse-as-library -module-name BeatBlocks "$root"/Sources/*.swift \
     -o "$bundle/Contents/MacOS/BeatBlocks"
 
 /usr/bin/clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=14.0 -I "$root/VST3" \
@@ -162,29 +180,55 @@ mkdir -p "$bundle/Contents/Resources/ThirdParty/LAME"
 if [[ -d "$root/Resources" ]]; then
     /usr/bin/ditto "$root/Resources" "$bundle/Contents/Resources"
 fi
-/usr/bin/ditto "$root/docs/index.html" "$bundle/Contents/Resources/使用說明.html"
-cat > "$bundle/Contents/Info.plist" <<'PLIST'
+/usr/bin/sed -e "/^<html /s/data-edition=\"pro\"/data-edition=\"$edition\"/" \
+    -e "s/BeatBlocks Studio PRO/$product/g" \
+    "$root/docs/index.html" > "$bundle/Contents/Resources/使用說明.html"
+/usr/bin/ditto "$root/docs/dj-soung-logo.png" "$bundle/Contents/Resources/dj-soung-logo.png"
+chmod 644 "$bundle/Contents/Resources/dj-soung-logo.png"
+/usr/bin/ditto "$root/LICENSE" "$bundle/Contents/Resources/BeatBlocks-LICENSE.txt"
+cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hant-TW</string>
     <key>CFBundleLocalizations</key><array><string>zh-Hant-TW</string><string>en</string></array>
-    <key>CFBundleDisplayName</key><string>BeatBlocks Studio</string>
+    <key>CFBundleDisplayName</key><string>$product</string>
     <key>CFBundleExecutable</key><string>BeatBlocks</string>
-    <key>CFBundleIdentifier</key><string>local.djsoung.beatblocks</string>
+    <key>CFBundleIdentifier</key><string>$bundle_identifier</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>BeatBlocks Studio</string>
+    <key>CFBundleName</key><string>$product</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.10.1</string>
-    <key>CFBundleVersion</key><string>19</string>
+    <key>CFBundleShortVersionString</key><string>0.10.6</string>
+    <key>CFBundleVersion</key><string>24</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeName</key><string>BeatBlocks Studio Session</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
-            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSHandlerRank</key><string>$session_rank</string>
             <key>LSItemContentTypes</key><array><string>local.djsoung.beatblocks.session</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Adobe Audition Session</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>local.djsoung.beatblocks.audition-session</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Audio File</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.microsoft.waveform-audio</string>
+                <string>public.mp3</string>
+                <string>public.aiff-audio</string>
+                <string>com.apple.m4a-audio</string>
+                <string>public.aac-audio</string>
+                <string>org.xiph.flac</string>
+                <string>com.apple.coreaudio-format</string>
+            </array>
         </dict>
     </array>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
@@ -199,6 +243,18 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key><array><string>beatblocks</string></array>
+            </dict>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>local.djsoung.beatblocks.audition-session</string>
+            <key>UTTypeDescription</key><string>Adobe Audition Session</string>
+            <key>UTTypeConformsTo</key><array><string>public.xml</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>sesx</string></array>
             </dict>
         </dict>
     </array>
