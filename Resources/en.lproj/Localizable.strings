@@ -144,7 +144,7 @@
 "顯示音量線" = "Show Volume Envelope";
 "顯示並編輯音量線" = "Show and Edit Volume Envelope";
 "隱藏音量線" = "Hide Volume Envelope";
-"按兩下音量線新增音量點，拖曳點可調整位置與音量" = "Double-click the volume line to add a point. Drag the point to adjust its position and gain.";
+"點一下音量線新增音量點，拖曳點可調整位置與音量" = "Click the volume line to add a point. Drag a point to adjust its position and gain.";
 "音量點" = "Volume Point";
 "移除音量點" = "Remove Volume Point";
 "在播放頭新增音量點" = "Add Volume Point at Playhead";
@@ -163,8 +163,9 @@
 "與前段交叉淡化" = "Crossfade with Previous Clip";
 "移除方塊" = "Remove Clip";
 "回到原曲" = "Restore Original";
+"內建 VST3" = "Bundled VST3";
 "讀取 Stem" = "Load Stems";
-"透過本機 Stemd 分離原曲，供這首歌的各個片段使用" = "Separate the source locally with Stemd for clips from this song";
+"在本機分離原曲，供這首歌的各個片段使用。內建模型限非商業使用。" = "Separate this song locally for use across its clips. The bundled model is for noncommercial use only.";
 "切換聲部。右鍵可單獨試聽。" = "Toggle playback. Right-click to isolate a stem.";
 "第一次使用會先分離原曲" = "Separate the source on first use";
 "只聽%@" = "Isolate %@";
@@ -291,6 +292,7 @@
 "%@ 的分析段落" = "Sections in %@";
 "選取音檔查看分析段落" = "Select a song to view its sections";
 "重新分析並切割" = "Reanalyze and Recut";
+"還原成整首" = "Restore Full Song";
 "依目前的 BPM 和第一拍，重切時間軸上這首歌的自動段落" = "Recut automatic clips using the current BPM and first beat";
 "%@ · %@ 開始" = "%@ · starts at %@";
 "請選取時間軸上的整首歌或完整的自動段落。" = "Select the whole song or its complete set of automatic clips.";

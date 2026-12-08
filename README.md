@@ -4,6 +4,8 @@ BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌�
 
 ## 使用方式
 
+下載 [GitHub 發行版](https://github.com/djsoung/beatblocks-studio/releases/latest)的 macOS ZIP。發行版目前尚未經 Apple 公證。首次開啟若出現「無法驗證開發者」，核對下載來源後可到「系統設定 → 隱私權與安全性」對這個 App 點「仍要打開」。詳見 [Apple 支援](https://support.apple.com/zh-tw/102445)。
+
 1. 在 Apple Silicon Mac（macOS 14 以上）解壓縮並開啟「BeatBlocks Studio.app」。
 2. 左上「匯入音檔」可一次選多首。選取清單中的歌曲，左中會顯示它的分析段落，左下會列出可復原的剪輯紀錄。可讀取系統支援的 WAV、MP3、M4A 等格式。
 3. 空白 Session 的第一首歌會從 0:00 放入再自動切段。後續可從 Finder 或左上音檔清單拖整首歌到指定音軌與時間，也可拖左側的單一段落。復原一次可回到整首。新音軌預設自由放置，可保留空拍。
@@ -35,6 +37,8 @@ BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌�
 | Q | 拉伸工具 |
 | B | 框選工具 |
 | E | 顯示音量線並切回指標，可直接編輯。再按一次隱藏 |
+| ＋／− | 放大或縮小多軌時間軸 |
+| 0 | 切換單曲／多軌剪輯 |
 | 空白鍵 | 播放／暫停 |
 | ⌘ Z | 復原 |
 | ⌘ ⇧ Z | 重做 |
@@ -56,7 +60,9 @@ BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌�
 
 選取單一方塊，上方兩角可調淡入淡出，下方兩角可裁切或延伸來源。拖左下角的 dB 數字可調整方塊音量。選「拉伸」後，下方兩角會改成拉伸播放時間。右側速度可調 50% 到 200%。單選或多選按「重置速度」可回到 100%，並保留音高鎖定設定。
 
-多軌工具列的「音量線」或 E 可切回指標並顯示各方塊的音量曲線。雙擊線條可加控制點，拖動控制點的時間與 dB，或用右鍵刪除。控制點跟著原音位置，曲線會隨 Session 儲存，播放和匯出都會套用。在指標模式再按 E 可隱藏音量線，聲音仍會照曲線變化。
+多軌工具列的「音量線」或 E 可切回指標並顯示各方塊的音量曲線。點一下線條即可加控制點，拖動控制點可調整時間與 dB，或用右鍵刪除。控制點跟著原音位置，曲線會隨 Session 儲存，播放和匯出都會套用。在指標模式再按 E 可隱藏音量線，聲音仍會照曲線變化。
+
+在多軌的歌曲方塊上按右鍵，「重新分析段落」會以該歌曲的拍格更新段落建議。「重新分析並切割」可重切右鍵指定的完整歌曲或連續完整的自動分段。「還原成整首」會在原位置合回整首。重切與還原皆可復原。
 
 選取不同歌曲的片段後，在「同步 BPM」指定基準片段。只同步 BPM 時，各片段起點維持原位。若選取兩首不同歌曲，可按「同步並疊齊第一拍」把另一段的第一個可用強拍移到同一時刻。
 
@@ -66,21 +72,23 @@ BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌�
 
 單曲的「拍格校正」和「DJ」可各自開關，也可以同時展開在原曲波形上方。「量化線」可選 4 拍、1 個八拍、2 個八拍或 4 個八拍，也可選藍色虛線粗細。虛線跟著校正後的第一拍，縮得很遠時會保留間隔較大的對齊線，避免線條疊成一片。
 
-單曲和多軌的 DJ 控制都可按「重置 EQ」將高、中、低頻歸零，同時保留濾波、音量與速度。
+單曲和多軌的 DJ 控制都內建高、中、低頻 EQ。「重置 EQ」可將三段歸零，同時保留濾波、音量與速度。
 
 匯入時會自動分段比對原曲拍點和拍格。相鄰同曲片段若相位差超過 30 毫秒，會跳出可定位的接點警告，工具列及齒輪可關閉。
 
 ## Stem 與效果
 
-選取方塊後，在右側按「讀取 Stem」。讀取列會顯示目前階段，有引擎百分比時會一起顯示。四個 Stem 可各自切換或右鍵單獨試聽。首次分離需要這台 Mac 安裝 Stemd 0.3.0，並已快取 Fast 或 Balanced 模型。來源和四軌運算都留在本機。
+選取方塊後，在右側按「讀取 Stem」。讀取列會顯示目前階段，有引擎百分比時會一起顯示。人聲、旋律／伴奏、Bass、鼓聲可各自切換或右鍵單獨試聽。從 v0.9.3 起，App 內建 Stemd 0.3.0 和 Quality 模型，解壓縮後即可離線分離，無需另外安裝或首次下載。
+
+內建的 `stemd_roformer` 模型為 Nicolas Saintot 所作，原始模型檔隨 App 提供，採 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授權，限非商業使用。模型的來源與條款見 [Stemd 模型文件](https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer)。
 
 右側「片尾效果」可用左右箭頭或名稱選單切換 Echo Out、Reverb Out 和 Vinyl Brake。獨立 ON／OFF 預設關閉，關閉時會保留選擇、拍數、強度及路由。拍數有 1 拍、1/2、1/4、1/8，以片段目前的 BPM 計算回聲間隔、殘響長度或煞停時間。D/W 旋鈕調整效果強度。Vinyl Brake 在方塊最後一段逐漸降速、降調並於原結尾煞停。播放中調整效果時，重新產生的混音可接回原播放位置。
 
 「效果路由」可選鼓聲、Bass、旋律及人聲。預設全曲套用效果，關掉某個聲部的路由後，該聲部照常播放乾聲。自訂路由首次使用會先分離聲部，並會隨 Session 儲存，播放和匯出共用設定。
 
-音軌音量下方有一個 FX 欄位，可掛一個已安裝的 Audio Unit 或 Apple Silicon 相容的 VST3 音訊效果。可調整外掛公開的參數和旁通，外掛會套用於該軌試聽及匯出。底部「Main Out」也可掛一個 Audio Unit 處理整體混音。
+音軌音量下方的 FX 欄位可選內建的 mda VST3，也支援系統 Audio Unit 與使用者已安裝的 Apple Silicon VST3。內建效果的設定會跟著 Session 儲存，移到另一台有同版 App 的 Mac 也可讀取。Ozone、RX 等商用外掛需在使用的 Mac 安裝並授權。可調整外掛參數及旁通，播放與匯出共用設定。底部「Main Out」可掛一個 Audio Unit 處理整體混音。
 
-MP3 匯出使用本機可用的 FFmpeg 或 LAME。WAV 匯出使用系統音訊框架。
+MP3 320 kbps 匯出優先使用內建的 LAME 3.100，並可使用電腦上已安裝的相容編碼器。WAV 匯出使用系統音訊框架。
 
 ## 分析與剪接
 
@@ -90,7 +98,7 @@ MP3 匯出使用本機可用的 FFmpeg 或 LAME。WAV 匯出使用系統音訊�
 
 ## 從原始碼建置
 
-需要 Apple Silicon、macOS 14 或以上及 Xcode Command Line Tools。在原始碼資料夾執行：
+從原始碼建置需要 Apple Silicon、macOS 14 或以上、Xcode Command Line Tools、Git 及 CMake 3.25 以上。在原始碼資料夾執行以下指令。
 
 ```sh
 ./build.sh
@@ -99,4 +107,4 @@ MP3 匯出使用本機可用的 FFmpeg 或 LAME。WAV 匯出使用系統音訊�
 
 App 位於 build/BeatBlocks Studio.app。建置使用 SwiftUI、AVFoundation 與 Accelerate。Checks/run.sh 預設使用自產測試音。如有本機的 3:31 版〈水哥〉，也可把其路徑作為參數，重現本次歌曲剪輯驗證。
 
-授權見 LICENSE（MIT）。
+建置時會下載並驗證官方 Stemd 0.3.0 和 Quality 模型，並從固定版本的 [Steinberg VST3 SDK](https://github.com/steinbergmedia/vst3sdk/releases/tag/v3.8.0_build_66) 建置 mda VST3，也會從 [LAME 3.100 原始碼](https://sourceforge.net/projects/lame/files/lame/3.100/)建置 MP3 編碼器。BeatBlocks Studio 的原始碼採 MIT 授權，見 LICENSE。各元件的授權檔隨套件附上。

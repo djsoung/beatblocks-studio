@@ -1,0 +1,41 @@
+Stemd 0.3.0 audio separation engine
+Copyright 2026 Nicolas Saintot.
+
+BeatBlocks Studio includes the unmodified official Apple Silicon Stemd 0.3.0
+application in Contents/Helpers/Stemd.app. The Stemd software is licensed
+under MIT or Apache-2.0, at your option. See LICENSE-MIT and LICENSE-APACHE.
+
+Release and corresponding source:
+https://github.com/nsaintot/stemd/releases/tag/v0.3.0
+https://github.com/nsaintot/stemd/tree/v0.3.0
+
+The bundled Stemd application's Contents/Resources directory contains its
+dependency licenses, including THIRD-PARTY and THIRD-PARTY-CRATES. Stemd's
+MP3 encoder uses LAME 3.100. The complete build instructions describe how to
+rebuild Stemd and relink against a modified LAME.
+
+https://github.com/nsaintot/stemd/blob/v0.3.0/docs/building.md
+https://lame.sourceforge.io/
+
+Stemd Quality separation model (stemd_roformer)
+Copyright 2026 Nicolas Saintot.
+
+The original, unmodified stemd_roformer.safetensors model weights are licensed
+under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International.
+The model is for noncommercial use only. See stemd_roformer.LICENSE.txt and
+CC-BY-NC-SA-4.0.txt. The model license applies to the weights. Use of separated
+audio is governed by the rights in the original recording.
+
+Original release and license:
+https://github.com/nsaintot/stemd/releases/tag/models-v3
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+Stemd Quality 人聲分離模型由 Nicolas Saintot 製作，BeatBlocks Studio 內附原版權重。
+此模型僅供非商業使用，適用 CC BY-NC-SA 4.0。分離後的音訊仍依原音訊權利使用。
+
+Local stem processing
+
+BeatBlocks Studio runs the bundled engine in offline mode. Audio reaches
+the helper over the same Mac's loopback interface. Temporary input and
+processing files are discarded at the end of the job. Completed WAV stems
+are stored in the current user's Library/Application Support/BeatBlocks/Stems.

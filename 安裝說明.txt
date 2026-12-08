@@ -1,0 +1,44 @@
+BeatBlocks Studio 0.9.3 安裝說明
+
+適用於 Apple 晶片 Mac，macOS 14 或更新版本。
+
+1. 從以下 GitHub 發行頁下載 BeatBlocks-Studio-v0.9.3-macOS.zip。
+   https://github.com/djsoung/beatblocks-studio/releases/tag/v0.9.3
+2. 解壓縮，把「BeatBlocks Studio.app」拖到 Finder 的「應用程式」。
+3. 開啟 BeatBlocks Studio，把音檔拖進多軌時間軸。
+
+首次開啟
+
+本版尚未經 Apple 公證。若 macOS 顯示開發者無法驗證，核對 ZIP
+來自上方發行頁後，前往「系統設定 → 隱私權與安全性」，對
+BeatBlocks Studio 點「仍要打開」。Apple 的說明如下。
+https://support.apple.com/zh-tw/102445
+
+使用終端機
+
+確認下載來源且 App 已放到「應用程式」後，可開啟「終端機」，
+貼上下方這行並按 Return，然後在 Finder 開啟 App。
+
+xattr -d com.apple.quarantine "/Applications/BeatBlocks Studio.app"
+
+這個指令只移除指定 App 的下載隔離標記。如果顯示
+No such xattr，表示這個 App 已經沒有該標記。
+
+Stem、效果和 EQ
+
+選取片段後按右側「讀取 Stem」，可離線分離人聲、旋律／伴奏、
+Bass、鼓聲。App 內含 Stemd 0.3.0 和 Quality 模型。
+內附模型採 CC BY-NC-SA 4.0，限非商業使用。
+https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer
+
+片尾效果包含 Echo Out、Reverb Out、Vinyl Brake。音軌的「FX」
+可選內建 mda VST3。單曲和多軌 DJ 控制都有高、中、低頻 EQ，
+也可以「重置 EQ」。Ozone、RX 等商用外掛需要各自安裝並授權。
+可直接輸出 WAV 或 MP3 320 kbps。
+
+多軌剪輯
+
+＋／− 放大或縮小時間軸，0 切換單曲與多軌。
+按 E 顯示音量線，點一下線條加音量點。
+用指標工具時，可拖方塊的左右邊緣來裁短或拉長。
+在整首歌曲或完整的自動分段上按右鍵，可重新分析、重切或還原成整首。

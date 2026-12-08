@@ -681,7 +681,49 @@ func checkReanalysis(_ source: URL) async throws {
     try require(restored?.bpm == media.bpm && restored?.firstBeat == media.firstBeat
                 && restored?.segments.map(\.id) == media.segments.map(\.id),
                 "Undo did not restore the original suggestions and beat grid")
+
+    guard let otherTrack = model.session.tracks.dropFirst().first?.id,
+          model.dropSongs([source], on: otherTrack, at: 5.25) else {
+        throw CheckFailure(message: "Could not place a complete song for testing the clip context actions")
+    }
+    try await settled(model)
+    let split = model.session
+    guard let cuts = split.tracks.first(where: { $0.id == otherTrack })?.clips, cuts.count > 1,
+          let clicked = cuts.last, let first = cuts.first else {
+        throw CheckFailure(message: "The complete song fixture did not create multiple editable sections")
+    }
+    model.select(added.id, track: track)
+    try require(model.recutTarget(for: media.id, at: clicked.id)?.trackID == otherTrack
+                && model.recutTarget(for: media.id, at: added.id) == nil
+                && model.canRestoreUncut(media.id, at: clicked.id),
+                "A right-click did not resolve the clicked full song independently of the selected clip")
+    model.restoreUncut(media.id, at: clicked.id)
+    let whole = model.session.tracks.first(where: { $0.id == otherTrack })?.clips ?? []
+    try require(whole.count == 1 && whole[0].id == first.id && whole[0].start == 0
+                && whole[0].end == media.duration && whole[0].position == first.position
+                && whole[0].splitGroup == nil && whole[0].analyzedRange == nil
+                && model.session.tracks.first?.clips == split.tracks.first?.clips,
+                "Restoring a complete song changed another clip or the source range and placement")
+    model.undo()
+    let undoSplit = try encoder.encode(model.session)
+    let originalSplit = try encoder.encode(split)
+    try require(undoSplit == originalSplit, "Undo did not restore the original cut arrangement")
+    model.redo()
+    model.updateBeatGrid(media.id, bpm: bpm, firstBeat: firstBeat)
+    let beforeRecut = model.session
+    model.select(added.id, track: track)
+    model.reanalyzeAndRecut(media.id, at: first.id)
+    try await settled(model)
+    let recut = model.session.tracks.first(where: { $0.id == otherTrack })?.clips ?? []
+    try require(recut.count > 1 && recut.first?.position == first.position
+                && model.session.tracks.first?.clips == beforeRecut.tracks.first?.clips,
+                "Re-cutting via right-click affected the selected clip or shifted the full song")
+    model.undo()
+    let undoRecut = try encoder.encode(model.session)
+    let originalWhole = try encoder.encode(beforeRecut)
+    try require(undoRecut == originalWhole, "Undo did not restore the uncut song")
     print("Re-analysis: manual BPM/first beat drives new section boundaries, arrangement unchanged and one undo verified")
+    print("Clip context: targeted re-cut and restore complete song, unchanged other lane and exact undo verified")
 }
 
 @MainActor

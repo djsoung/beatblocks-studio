@@ -16,7 +16,9 @@ struct ClipGainAutomation: View {
     @GestureState private var preview: ClipGainPoint?
 
     private let tint = Color(nsColor: .systemYellow)
-    private static let instructions: LocalizedStringKey = "按兩下音量線新增音量點，拖曳點可調整位置與音量"
+    private static let instructions: LocalizedStringKey = "點一下音量線新增音量點，拖曳點可調整位置與音量"
+    private static let lineTargetWidth = 20.0
+    private static let pointTargetSize = 26.0
 
     var body: some View {
         let envelope = ClipGainEnvelope(clip.gainPoints ?? [])
@@ -30,7 +32,7 @@ struct ClipGainAutomation: View {
         ZStack(alignment: .topLeading) {
             paint(curve, zeroDB: plot.y(for: 0))
             if let editing {
-                lineTarget(curve, plot: plot, envelope: envelope, editing: editing)
+                lineTarget(curve, plot: plot, envelope: envelope, points: originalPoints, editing: editing)
                 ForEach(originalPoints) { point in
                     handle(point, plot: plot, editing: editing)
                 }
@@ -62,20 +64,21 @@ struct ClipGainAutomation: View {
     }
 
     private func lineTarget(_ curve: ClipGainCurve, plot: ClipGainPlot, envelope: ClipGainEnvelope,
-                            editing: Editing) -> some View {
-        let hitShape = ClipGainCurve(path: curve.path.strokedPath(
-            StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round)
-        ))
+                            points: [ClipGainPoint], editing: Editing) -> some View {
+        let outline = curve.path.cgPath.copy(strokingWithWidth: Self.lineTargetWidth,
+                                             lineCap: .round, lineJoin: .round, miterLimit: 10)
+        let hitPath = Path(outline).intersection(Path(CGRect(origin: .zero, size: size)))
         return Rectangle().fill(.clear)
-            .contentShape(hitShape)
-            .gesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { taps in
-                switch taps {
-                case .first(let value):
-                    let time = plot.sourceTime(at: value.location.x)
-                    editing.add(time, envelope.decibels(at: time))
-                case .second:
-                    editing.select()
-                }
+            .contentShape(ClipGainCurve(path: hitPath))
+            .gesture(SpatialTapGesture().onEnded { tap in
+                editing.select()
+                guard !points.contains(where: { point in
+                    let center = plot.location(of: point)
+                    return abs(tap.location.x - center.x) <= Self.pointTargetSize / 2
+                        && abs(tap.location.y - center.y) <= Self.pointTargetSize / 2
+                }) else { return }
+                let time = plot.sourceTime(at: tap.location.x)
+                editing.add(time, envelope.decibels(at: time))
             })
             .help(Text(Self.instructions))
             .accessibilityHidden(true)
@@ -93,15 +96,23 @@ struct ClipGainAutomation: View {
 
         return dot
             .frame(width: 9, height: 9)
-            .frame(width: 16, height: 16)
+            .frame(width: Self.pointTargetSize, height: Self.pointTargetSize)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("editor-surface"))
+            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("editor-surface"))
+                .exclusively(before: SpatialTapGesture())
                 .updating($preview) { event, preview, _ in
-                    preview = plot.moving(point, by: event.translation, within: range)
+                    if case .first(let drag) = event {
+                        preview = plot.moving(point, by: drag.translation, within: range)
+                    }
                 }
                 .onEnded { event in
-                    let change = plot.moving(point, by: event.translation, within: range)
-                    editing.move(change.id, change.time, change.decibels)
+                    switch event {
+                    case .first(let drag):
+                        let change = plot.moving(point, by: drag.translation, within: range)
+                        editing.move(change.id, change.time, change.decibels)
+                    case .second:
+                        editing.select()
+                    }
                 })
             .contextMenu {
                 Button("移除音量點", role: .destructive) { editing.remove(point.id) }

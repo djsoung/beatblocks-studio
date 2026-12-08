@@ -16,73 +16,78 @@ struct TrackDJControls: View {
     let adjustMixer: (WritableKeyPath<TrackDJMixer, Double>, Double) -> Void
     let adjustVolume: (Double) -> Void
 
-    private var dialSize: Double { min(22, max(10, floor((height - 17) / 2))) }
+    private var dialSize: Double { min(44, max(30, floor((height - 26) / 2))) }
+    private var tempoButtonHeight: CGFloat { height >= 108 ? 32 : 28 }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
+        HStack(spacing: 6) {
             tempo
-                .frame(width: 39)
-            VStack(spacing: 1) {
-                HStack(spacing: 3) {
+                .frame(width: 64)
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
                     equalizer("高頻", caption: "Hi", key: \.highDB)
                     equalizer("中頻", caption: "Mid", key: \.midDB)
                 }
-                HStack(spacing: 3) {
+                HStack(spacing: 6) {
                     equalizer("低頻", caption: "Lo", key: \.lowDB)
                     DJMixerDial(title: "音軌濾波", caption: "FLT", value: mixer.filter,
                                 range: TrackDJMixer.filterRange, step: 0.05, size: dialSize,
-                                tint: tint, display: filterValue, onChange: { adjustMixer(\.filter, $0) })
+                                tint: tint, captionFontSize: 9, display: filterValue,
+                                onChange: { adjustMixer(\.filter, $0) })
                 }
             }
-            Spacer(minLength: 0)
-            VStack(spacing: 1) {
-                HStack(spacing: 3) {
-                    DJMixerFader(volume: volume, tint: tint, onChange: adjustVolume)
-                        .frame(width: 14)
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    DJMixerFader(volume: volume, tint: tint, thumbHeight: height >= 108 ? 13 : 10,
+                                 onChange: adjustVolume)
+                        .frame(width: 34)
                     TrackLevelMeter(levels: levels)
                 }
-                if height >= 52 {
-                    Text(volume.formatted(.percent.precision(.fractionLength(0))))
-                        .font(.system(size: 7, weight: .medium, design: .monospaced))
-                        .foregroundStyle(BeatBlocksPalette.secondary)
-                        .accessibilityHidden(true)
-                }
+                .frame(height: height - 18)
+                Text(volume.formatted(.percent.precision(.fractionLength(0))))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BeatBlocksPalette.secondary)
+                    .accessibilityHidden(true)
             }
         }
+        .frame(maxWidth: .infinity)
         .frame(height: height)
         .disabled(isBusy)
     }
 
     private var tempo: some View {
-        VStack(spacing: height >= 52 ? 3 : 1) {
-            VStack(spacing: 0) {
+        VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 if let bpm, let originalBPM, originalBPM > 0, originalBPM.isFinite, let clip {
                     DJTempoField(bpm: bpm, range: (originalBPM * 0.5)...(originalBPM * 2), tint: tint,
-                                 font: .system(size: height >= 52 ? 10.5 : 10, weight: .semibold, design: .monospaced),
-                                 targetName: clip.title, onChange: adjustBPM)
+                                 font: .system(size: 14, weight: .semibold, design: .monospaced),
+                                 targetName: clip.title, fieldHeight: tempoButtonHeight, onChange: adjustBPM)
                         .id(clip.id)
                 } else {
-                    Text("—").font(.system(size: 11, weight: .semibold))
+                    Text("—").font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(BeatBlocksPalette.secondary)
+                        .frame(height: tempoButtonHeight)
                         .help("音軌還沒有可用的 BPM")
                 }
-                Text("BPM").font(.system(size: 7, weight: .medium))
+                Text("BPM").font(.system(size: 9, weight: .medium))
                     .foregroundStyle(BeatBlocksPalette.secondary)
                     .accessibilityHidden(true)
             }
-            if height >= 52, let clip {
+            if let clip {
                 Text((clip.rate - 1).formatted(.percent.precision(.fractionLength(1)).sign(strategy: .always())))
-                    .font(.system(size: 8, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(BeatBlocksPalette.secondary)
                     .lineLimit(1)
             }
             Button(action: sync) {
                 Text("SYNC")
-                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(bpm != nil && referenceBPM != nil ? BeatBlocksPalette.onAccent : BeatBlocksPalette.secondary)
-                    .frame(width: 35, height: height >= 52 ? 15 : 12)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: tempoButtonHeight)
                     .background(bpm != nil && referenceBPM != nil ? BeatBlocksPalette.accent : BeatBlocksPalette.control,
-                                in: RoundedRectangle(cornerRadius: 3))
+                                in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(bpm == nil || referenceBPM == nil)
@@ -93,7 +98,7 @@ struct TrackDJControls: View {
 
     private func equalizer(_ title: String, caption: String, key: WritableKeyPath<TrackDJMixer, Double>) -> some View {
         DJMixerDial(title: title, caption: caption, value: mixer[keyPath: key], range: TrackDJMixer.eqRange,
-                    step: 1, size: dialSize, tint: tint, centerValue: 0,
+                    step: 1, size: dialSize, tint: tint, centerValue: 0, captionFontSize: 9,
                     display: { $0 == 0 ? "0 dB" : String(format: "%+.1f dB", $0) },
                     onChange: { adjustMixer(key, $0) })
     }
@@ -111,6 +116,7 @@ struct DJTempoField: View {
     let tint: Color
     let font: Font
     var targetName: String? = nil
+    var fieldHeight: CGFloat? = nil
     let onChange: (Double) -> Void
 
     @Environment(\.locale) private var locale
@@ -135,8 +141,13 @@ struct DJTempoField: View {
             .font(font)
             .multilineTextAlignment(.center)
             .foregroundStyle(rejected ? Color.orange : tint)
-            .background(focused ? BeatBlocksPalette.well : BeatBlocksPalette.control,
-                        in: RoundedRectangle(cornerRadius: 3))
+            .frame(height: fieldHeight)
+            .background {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(focused ? BeatBlocksPalette.well : BeatBlocksPalette.control)
+                    .contentShape(Rectangle())
+                    .onTapGesture { focused = true }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 3)
                     .strokeBorder(rejected ? Color.orange : BeatBlocksPalette.line, lineWidth: 1)
@@ -187,6 +198,7 @@ struct DJMixerDial: View {
     let tint: Color
     var resetValue: Double = 0
     var centerValue: Double? = nil
+    var captionFontSize: Double = 7
     let display: (Double) -> String
     let onChange: (Double) -> Void
 
@@ -205,19 +217,20 @@ struct DJMixerDial: View {
             ZStack {
                 Circle()
                     .trim(from: 0, to: 0.75)
-                    .stroke(current == neutral ? BeatBlocksPalette.line : tint, style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
+                    .stroke(current == neutral ? BeatBlocksPalette.line : tint,
+                            style: StrokeStyle(lineWidth: size > 32 ? 2 : 1.25, lineCap: .round))
                     .rotationEffect(.degrees(135))
                 Circle().fill(BeatBlocksPalette.well).padding(2.5)
                 Capsule()
                     .fill(current == neutral ? BeatBlocksPalette.ink : tint)
-                    .frame(width: 1.5, height: max(3, size * 0.2))
+                    .frame(width: size > 32 ? 2.5 : 1.5, height: max(3, size * 0.2))
                     .offset(y: -size * 0.24)
                     .rotationEffect(angle)
             }
             .frame(width: size, height: size)
             if !caption.isEmpty {
                 Text(verbatim: caption)
-                    .font(.system(size: 7, weight: .medium))
+                    .font(.system(size: captionFontSize, weight: .medium))
                     .foregroundStyle(BeatBlocksPalette.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -263,6 +276,7 @@ struct DJMixerFader: View {
     let volume: Double
     let tint: Color
     var title: String = "音軌音量"
+    var thumbHeight: Double = 6
     let onChange: (Double) -> Void
 
     @GestureState private var draft: Double?
@@ -270,7 +284,7 @@ struct DJMixerFader: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let height = max(1, geometry.size.height - 7)
+            let height = max(1, geometry.size.height - thumbHeight - 1)
             let top = (geometry.size.height - height) / 2
             let centerX = geometry.size.width / 2
             let valueAtY: (CGFloat) -> Double = { y in
@@ -278,13 +292,13 @@ struct DJMixerFader: View {
             }
             ZStack(alignment: .topLeading) {
                 Capsule().fill(BeatBlocksPalette.well)
-                    .frame(width: 4, height: height)
+                    .frame(width: max(4, thumbHeight * 0.5), height: height)
                     .position(x: centerX, y: geometry.size.height / 2)
                 Rectangle().fill(BeatBlocksPalette.line)
                     .frame(width: geometry.size.width, height: 1)
                     .position(x: centerX, y: top + height / 3)
-                RoundedRectangle(cornerRadius: 2).fill(tint)
-                    .frame(width: geometry.size.width - 2, height: 6)
+                RoundedRectangle(cornerRadius: max(2, thumbHeight / 3)).fill(tint)
+                    .frame(width: geometry.size.width - 2, height: thumbHeight)
                     .position(x: centerX, y: top + height * (1 - current / 1.5))
             }
             .contentShape(Rectangle())

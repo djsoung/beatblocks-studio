@@ -62,12 +62,12 @@ enum StemIsolationService {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "請先安裝支援四軌分離的 Stemd（0.3.0 或相容版本）。"
-            case .untrusted: return "無法驗證這個 Stemd 的簽章。請使用官方發行版。"
-            case .missingModel: return "找不到 Stemd 的 Balanced 或 Fast 模型。請先在 Stemd 裡準備其中一個模型。"
+            case .unavailable: return "找不到 Stemd 分軌引擎。請從 GitHub 重新下載完整的 BeatBlocks Studio。"
+            case .untrusted: return "無法驗證 Stemd 分軌引擎的簽章。請從 GitHub 重新下載完整的 BeatBlocks Studio。"
+            case .missingModel: return "找不到四聲部分離模型。請從 GitHub 重新下載完整的 BeatBlocks Studio。"
             case .invalidAudio: return "四軌分離支援 8–192 kHz 的單聲道或立體聲音檔。"
             case .tooLong: return "這首音檔超過本機 Stemd 可分離的長度。"
-            case .startup: return "本機 Stemd 啟動失敗，請確認已安裝相容版本與模型。"
+            case .startup: return "本機分軌引擎啟動失敗。請重新開啟 BeatBlocks Studio 後再試。"
             case .timeout: return "本機四軌分離逾時，請重試或改用較短的音檔。"
             case .failed: return "本機 Stemd 分離失敗。請確認磁碟空間與音檔，再重試。"
             case .invalidResult: return "分離結果缺少音軌，或音軌長度無法與原曲對齊。"
@@ -152,10 +152,7 @@ enum StemIsolationService {
         let appSupport = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                        appropriateFor: nil, create: true)
         let package = try installedEngine()
-        let modelFolder = appSupport.appendingPathComponent("stemd/models", isDirectory: true)
-        guard let model = ["htdemucs_ft", "htdemucs"].first(where: {
-            files.isReadableFile(atPath: modelFolder.appendingPathComponent("\($0).safetensors").path)
-        }) else { throw Failure.missingModel }
+        let model = try availableModel(appSupport: appSupport)
 
         let scratch = files.temporaryDirectory.appendingPathComponent("BeatBlocks-stemd-\(UUID())", isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: false,
@@ -192,9 +189,8 @@ enum StemIsolationService {
         defer { try? logHandle.close() }
         let modelLinkFolder = scratch.appendingPathComponent("models", isDirectory: true)
         try files.createDirectory(at: modelLinkFolder, withIntermediateDirectories: false)
-        let weights = "\(model).safetensors"
-        try files.createSymbolicLink(at: modelLinkFolder.appendingPathComponent(weights),
-                                     withDestinationURL: modelFolder.appendingPathComponent(weights))
+        try files.createSymbolicLink(at: modelLinkFolder.appendingPathComponent("\(model.name).safetensors"),
+                                     withDestinationURL: model.weights)
 
         await progress(StemIsolationProgress(stage: .startingEngine))
         let server = Process()
@@ -202,7 +198,7 @@ enum StemIsolationService {
         server.currentDirectoryURL = package.deletingLastPathComponent()
         server.arguments = [
             "--headless", "--offline", "--no-mdns", "--bind", "127.0.0.1:0",
-            "--models", modelLinkFolder.path, "--demucs-model", model,
+            "--models", modelLinkFolder.path, "--demucs-model", model.name,
             "--cache-dir", scratch.appendingPathComponent("cache").path,
             "--settings", scratch.appendingPathComponent("settings.json").path,
             "--max-sessions", "1", "--queue-depth", "1"
@@ -226,7 +222,7 @@ enum StemIsolationService {
         let base = try await waitForServer(server, log: log)
         let health = try await get(Health.self, from: endpoint(base, "health"), client: client)
         let partNames = StemPart.allCases.map(\.serverName)
-        guard health.model == model, health.output_sample_rates.contains(modelRate),
+        guard health.model == model.name, health.output_sample_rates.contains(modelRate),
               Set(partNames).isSubset(of: Set(health.parts)) else { throw Failure.startup }
         guard Double(source.frames) / Double(source.rate) <= health.max_track_seconds else {
             throw Failure.tooLong
@@ -294,21 +290,58 @@ enum StemIsolationService {
 
     private static func installedEngine() throws -> URL {
         let files = FileManager.default
-        let expected = URL(fileURLWithPath: "/Applications/Stemd.app", isDirectory: true)
-        let resolved = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.nasper.stemd")
-        guard let app = [expected, resolved].compactMap({ $0 }).first(where: { files.fileExists(atPath: $0.path) }),
-              let binary = Bundle(url: app)?.executableURL,
-              files.isExecutableFile(atPath: binary.path) else { throw Failure.unavailable }
-        var code: SecStaticCode?
+        let candidates: [URL?] = [
+            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Stemd.app", isDirectory: true),
+            URL(fileURLWithPath: "/Applications/Stemd.app", isDirectory: true),
+            files.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Stemd.app", isDirectory: true),
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.nasper.stemd")
+        ]
         var requirement: SecRequirement?
         let signature = #"anchor apple generic and identifier "io.nasper.stemd" and certificate leaf[subject.OU] = "3QUDHQZFS7""#
         let flags = SecCSFlags()
-        guard SecStaticCodeCreateWithPath(app as CFURL, flags, &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString(signature as CFString, flags, &requirement) == errSecSuccess,
-              let requirement, SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
+        guard SecRequirementCreateWithString(signature as CFString, flags, &requirement) == errSecSuccess,
+              let requirement else {
             throw Failure.untrusted
         }
-        return binary
+
+        var inspected = Set<URL>()
+        var foundUntrustedEngine = false
+        for candidate in candidates.compactMap({ $0 }) {
+            let app = candidate.resolvingSymlinksInPath().standardizedFileURL
+            guard inspected.insert(app).inserted, let binary = Bundle(url: app)?.executableURL,
+                  files.isExecutableFile(atPath: binary.path) else { continue }
+            var code: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(app as CFURL, flags, &code) == errSecSuccess, let code,
+                  SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
+                foundUntrustedEngine = true
+                continue
+            }
+            return binary
+        }
+        throw foundUntrustedEngine ? Failure.untrusted : Failure.unavailable
+    }
+
+    private static func availableModel(appSupport: URL) throws -> (name: String, weights: URL) {
+        let bundledModels = Bundle.main.resourceURL?.appendingPathComponent("StemModels", isDirectory: true)
+        let installedModels = appSupport.appendingPathComponent("stemd/models", isDirectory: true)
+        // Stemd verifies the preset digest on startup. Check the bundled file's size so an
+        // incomplete copy can fall back to existing models without attempting to start it.
+        let candidates: [(name: String, folder: URL?, expectedSize: Int?)] = [
+            ("stemd_roformer", bundledModels, 250_585_752),
+            ("htdemucs_ft", installedModels, nil),
+            ("htdemucs", installedModels, nil)
+        ]
+        for model in candidates {
+            guard let folder = model.folder else { continue }
+            let weights = folder.appendingPathComponent("\(model.name).safetensors").resolvingSymlinksInPath()
+            guard FileManager.default.isReadableFile(atPath: weights.path),
+                  let values = try? weights.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, let size = values.fileSize, size > 0 else { continue }
+            if model.expectedSize == nil || model.expectedSize == size {
+                return (model.name, weights)
+            }
+        }
+        throw Failure.missingModel
     }
 
     private static func waitForServer(_ server: Process, log: URL) async throws -> URL {

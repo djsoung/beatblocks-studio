@@ -77,7 +77,7 @@ struct BeatBlocksApp: App {
 private struct Editor: View {
     @ObservedObject var model: SessionModel
     @State private var scale = 17.0
-    @AppStorage("beatblocks.trackHeight") private var laneHeight = 112.0
+    @AppStorage("beatblocks.trackHeight") private var trackHeight = 112.0
     @AppStorage("beatblocks.showDJTrackControls") private var showDJTrackControls = false
     @AppStorage("beatblocks.showClipGainLine") private var showClipGainLine = false
     @State private var beats = 16
@@ -123,8 +123,12 @@ private struct Editor: View {
     @GestureState private var gainDragActive = false
     @GestureState private var joinDragActive = false
     @GestureState private var marqueeActive = false
-    private let laneHeightLimits = 80.0...240.0
-    private let trackHeaderWidth = 146.0
+    private let trackHeightLimits = 80.0...240.0
+    private var laneHeight: Double { trackHeight + (showDJTrackControls ? 96 : 0) }
+    private var trackHeaderWidth: Double {
+        showDJTrackControls ? min(248, max(240, timelineViewport.width * 0.42)) : 146
+    }
+    private var djTrackButtonHeight: Double { min(36, max(30, 30 + (trackHeight - 80) * 0.1875)) }
     private let ticker = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
     private var stretchEdges: Bool { tool == .stretch }
     private var snapTolerance: Double { min(0.45, 14 / scale) }
@@ -238,7 +242,9 @@ private struct Editor: View {
         .foregroundStyle(textStrong)
         .editorShortcuts(model: model, editingTimeline: mode == .multitrack,
                          onSourcePlayback: toggleSourcePlayback, onSourceMarker: markSource,
-                         onSelectTool: { tool = $0 }, onGainLine: toggleGainLineEditing)
+                         onSelectTool: { tool = $0 }, onGainLine: toggleGainLineEditing,
+                         onTimelineZoom: adjustTimelineZoom,
+                         onToggleWorkspace: { mode = mode == .multitrack ? .source : .multitrack })
         .dropDestination(for: URL.self, action: placeDroppedAudio, isTargeted: { externalAudioHover = $0 })
         .task(id: model.session.sources.map(\.id)) { await loadWaveforms() }
 
@@ -387,9 +393,13 @@ private struct Editor: View {
         setZoom(fittedTimelineScale, at: TimelineFocus(time: 0, viewportFraction: 0))
     }
 
+    private func adjustTimelineZoom(by factor: Double) {
+        setZoom(scale * factor, at: timelineZoomAnchor)
+    }
+
     private var zoomControl: some View {
         HStack(spacing: 3) {
-            Button { setZoom(scale / TimelineZoom.buttonFactor, at: timelineZoomAnchor) } label: {
+            Button { adjustTimelineZoom(by: 1 / TimelineZoom.buttonFactor) } label: {
                 Image(systemName: "minus.magnifyingglass")
             }
             .accessibilityLabel("縮小時間軸")
@@ -403,11 +413,11 @@ private struct Editor: View {
             ), in: 0...1, onEditingChanged: { editing in
                 timelineSliderAnchor = editing ? timelineZoomAnchor : nil
             })
-                .frame(width: 91)
+                .frame(minWidth: 152, idealWidth: 245, maxWidth: 340)
                 .accessibilityLabel("時間軸縮放")
                 .accessibilityValue(Text(verbatim: String(format: "%.2g pt/s", scale)))
                 .help("在時間軸捏合觸控板或滾動滑鼠滾輪即可縮放")
-            Button { setZoom(scale * TimelineZoom.buttonFactor, at: timelineZoomAnchor) } label: {
+            Button { adjustTimelineZoom(by: TimelineZoom.buttonFactor) } label: {
                 Image(systemName: "plus.magnifyingglass")
             }
             .accessibilityLabel("放大時間軸")
@@ -420,6 +430,7 @@ private struct Editor: View {
                 Text(verbatim: span < 0.001 ? String(format: "%.0f µs", span * 1_000_000)
                     : String(format: "%.1f ms", span * 1_000))
                     .monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(textSoft)
                     .accessibilityLabel("可見時間範圍")
             }
@@ -619,8 +630,9 @@ private struct Editor: View {
                  : formatTime(model.playhead, precise: true))
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 3)
-            Spacer(minLength: 3)
+            Spacer(minLength: 3).layoutPriority(-1)
             zoomControl
             waveformHeightControl
         }
@@ -634,7 +646,7 @@ private struct Editor: View {
             Image(systemName: "waveform.path")
                 .foregroundStyle(textSoft)
                 .accessibilityHidden(true)
-            Slider(value: $laneHeight, in: laneHeightLimits)
+            Slider(value: $trackHeight, in: trackHeightLimits)
                 .frame(width: 72)
                 .accessibilityLabel("波形高度")
         }
@@ -656,7 +668,7 @@ private struct Editor: View {
                         VStack(spacing: 0) {
                             ForEach(model.session.tracks) { track in trackHeader(track) }
                         }
-                        .trackHeightWheel(height: $laneHeight, limits: laneHeightLimits)
+                        .trackHeightWheel(height: $trackHeight, limits: trackHeightLimits)
                     }
                     .frame(width: trackHeaderWidth)
                     ScrollView(.horizontal) {
@@ -798,12 +810,13 @@ private struct Editor: View {
         .help(track.name)
     }
 
-    private func trackAuditionButtons(_ track: TrackLane, compact: Bool = false) -> some View {
-        HStack(spacing: compact ? 3 : 5) {
-            trackSwitch("靜音", on: track.muted, tint: .orange, abbreviation: compact ? "M" : nil) {
+    private func trackAuditionButtons(_ track: TrackLane, djMode: Bool = false) -> some View {
+        let height = djMode ? djTrackButtonHeight : 20
+        return HStack(spacing: 5) {
+            trackSwitch("靜音", on: track.muted, tint: .orange, abbreviation: djMode ? "M" : nil, height: height) {
                 model.editTrack(track.id) { $0.muted.toggle() }
             }
-            trackSwitch("Solo", on: track.solo, tint: accent, abbreviation: compact ? "S" : nil) {
+            trackSwitch("Solo", on: track.solo, tint: accent, abbreviation: djMode ? "S" : nil, height: height) {
                 model.editTrack(track.id) { $0.solo.toggle() }
             }
         }
@@ -840,32 +853,36 @@ private struct Editor: View {
             ? model.selectedClips.first { $0.id != deckClip?.id }
             : nil
         let referenceBPM = reference.flatMap { model.effectiveBPM(for: $0) }
-        return VStack(spacing: 2) {
-            HStack(spacing: 3) {
+        let buttonHeight = djTrackButtonHeight
+        let spacing = 6.0
+        let verticalPadding = 5.0
+        return VStack(spacing: spacing) {
+            HStack(spacing: 5) {
                 trackName(track)
                 Button {
                     guard let mixer = model.session.tracks.first(where: { $0.id == track.id })?.djMixer else { return }
                     model.setTrackDJMixer(mixer.resettingEQ, on: track.id)
                 } label: {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 4) {
                         Image(systemName: "arrow.counterclockwise")
                         Text(verbatim: "EQ")
                     }
-                    .font(.system(size: 7.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(track.djMixer.hasEQ ? accent : textSoft)
-                    .frame(width: 26, height: 15)
-                    .background(edge, in: RoundedRectangle(cornerRadius: 4))
+                    .frame(width: 54, height: buttonHeight)
+                    .background(edge, in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("重置 EQ")
                 .help("將高、中、低頻歸零")
                 .disabled(!track.djMixer.hasEQ || model.busy != nil)
-                trackAuditionButtons(track, compact: true)
+                trackAuditionButtons(track, djMode: true)
             }
-            .frame(height: 15)
             TrackDJControls(
                 mixer: track.djMixer, volume: track.volume, levels: model.trackOutputLevels[track.id] ?? [],
-                bpm: bpm, originalBPM: originalBPM, clip: deckClip, referenceBPM: referenceBPM, height: laneHeight - 43,
+                bpm: bpm, originalBPM: originalBPM, clip: deckClip, referenceBPM: referenceBPM,
+                height: laneHeight - 2 * (buttonHeight + spacing + verticalPadding),
                 tint: color(for: track), isBusy: model.busy != nil,
                 sync: {
                     if let reference { model.syncSelectedTempo(to: reference.id) }
@@ -883,26 +900,29 @@ private struct Editor: View {
                     model.setTrackDJVolume(value, on: track.id)
                 }
             )
-            trackEffectSlot(track)
+            trackEffectSlot(track, height: buttonHeight)
         }
+        .padding(.vertical, verticalPadding)
     }
 
-    private func trackEffectSlot(_ track: TrackLane) -> some View {
+    private func trackEffectSlot(_ track: TrackLane, height: Double = 16) -> some View {
         let installed = track.effect
+        let fontSize = height > 16 ? 12.0 : 9.0
         return Button {
             editingTrackEffectID = track.id
         } label: {
             HStack(spacing: 4) {
-                Text(verbatim: "FX").font(.system(size: 9, weight: .bold, design: .monospaced))
+                Text(verbatim: "FX").font(.system(size: fontSize, weight: .bold, design: .monospaced))
                 Text(installed?.name ?? AppText.label("新增效果")).lineLimit(1)
                 Spacer(minLength: 1)
                 Image(systemName: "chevron.down").imageScale(.small)
             }
-            .font(.system(size: 9))
+            .font(.system(size: fontSize))
             .foregroundStyle(installed?.bypassed == false ? accent : textSoft)
-            .padding(.horizontal, 4)
-            .frame(height: 16)
-            .background(edge, in: RoundedRectangle(cornerRadius: 3))
+            .padding(.horizontal, height > 16 ? 9 : 4)
+            .frame(height: height)
+            .background(edge, in: RoundedRectangle(cornerRadius: height > 16 ? 5 : 3))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("音軌 FX：\(installed?.name ?? AppText.label("新增效果"))")
@@ -919,14 +939,15 @@ private struct Editor: View {
         trackTint(model.session.tracks.firstIndex(where: { $0.id == track.id }) ?? 0)
     }
 
-    private func trackSwitch(_ title: String, on: Bool, tint: Color, abbreviation: String? = nil,
+    private func trackSwitch(_ title: String, on: Bool, tint: Color, abbreviation: String? = nil, height: Double,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(abbreviation ?? AppText.label(title))
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: abbreviation == nil ? 10 : 13, weight: .semibold))
                 .foregroundStyle(on ? BeatBlocksPalette.onAccent : textSoft)
-                .frame(width: abbreviation == nil ? 42 : 17, height: abbreviation == nil ? 20 : 15)
-                .background(on ? tint : edge, in: RoundedRectangle(cornerRadius: 4))
+                .frame(width: 42, height: height)
+                .background(on ? tint : edge, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(AppText.label(title))
@@ -1324,6 +1345,11 @@ private struct Editor: View {
         let selected = highlightedClips.contains(clip.id)
         let showHandles = selected && model.selectedClipIDs.count == 1 && marquee == nil
             && (tool == .pointer || tool == .stretch)
+        let canResize = marquee == nil && (tool == .pointer || tool == .stretch)
+            && model.selectedClipIDs.count <= 1 && (selected || clip.clipGroup == nil)
+        let leadingEdge: ClipEdge = stretchEdges ? .stretchStart : .trimStart
+        let trailingEdge: ClipEdge = stretchEdges ? .stretchEnd : .trimEnd
+        let activeEdge = edgePreview?.id == clip.id ? edgePreview?.edge : nil
         let silenced = visible.muted || track.muted || (!track.solo && model.session.tracks.contains(where: \.solo))
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
@@ -1386,17 +1412,20 @@ private struct Editor: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if showHandles && width >= 20 && slice.hasLeadingEdge {
-                HStack(spacing: 3) {
-                    handle(stretchEdges ? .stretchStart : .trimStart, clip: clip)
-                    if width >= 56, tool == .pointer { gainHandle(clip, value: visible.gainDB) }
+            if canResize && (slice.hasLeadingEdge || activeEdge == leadingEdge) {
+                HStack(alignment: .bottom, spacing: 3) {
+                    waveformEdgeHandle(leadingEdge, clip: clip, track: track, width: width,
+                                       hasEdge: slice.hasLeadingEdge, showsGrip: showHandles)
+                    if showHandles, width >= 56, tool == .pointer, slice.hasLeadingEdge {
+                        gainHandle(clip, value: visible.gainDB).padding(.bottom, 2)
+                    }
                 }
-                .padding(.bottom, 2)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if showHandles && width >= 20 && slice.hasTrailingEdge {
-                handle(stretchEdges ? .stretchEnd : .trimEnd, clip: clip).padding(.bottom, 2)
+            if canResize && (slice.hasTrailingEdge || activeEdge == trailingEdge) {
+                waveformEdgeHandle(trailingEdge, clip: clip, track: track, width: width,
+                                   hasEdge: slice.hasTrailingEdge, showsGrip: showHandles)
             }
         }
         .overlay(alignment: .topLeading) { clipMarkerOverlay(visible, slice: slice) }
@@ -1526,6 +1555,20 @@ private struct Editor: View {
             model.splitAtPlayhead()
         }
         .disabled(model.busy != nil || model.playhead <= clip.position || model.playhead >= clip.finish)
+        Button("重新分析段落", systemImage: "arrow.clockwise") {
+            guard let source = model.media(clip.source), let bpm = source.bpm else { return }
+            model.reanalyzeSource(source.id, bpm: bpm, firstBeat: source.firstBeat)
+        }
+        .disabled(model.busy != nil || model.media(clip.source)?.bpm == nil)
+        Button("重新分析並切割", systemImage: "scissors") {
+            model.reanalyzeAndRecut(clip.source, at: clip.id)
+        }
+        .disabled(model.busy != nil || model.media(clip.source)?.bpm == nil
+                  || model.recutTarget(for: clip.source, at: clip.id) == nil)
+        Button("還原成整首", systemImage: "arrow.uturn.backward") {
+            model.restoreUncut(clip.source, at: clip.id)
+        }
+        .disabled(model.busy != nil || !model.canRestoreUncut(clip.source, at: clip.id))
         Button(AppText.label(muted ? "取消方塊靜音" : "方塊靜音")) { model.setClipMuted(!muted, on: targets) }
             .disabled(model.busy != nil || targets.isEmpty)
         Menu("群組") {
@@ -1616,37 +1659,68 @@ private struct Editor: View {
     }
 
     private func handle(_ edge: ClipEdge, clip: TimelineClip) -> some View {
+        edgeIcon(edge, width: 15)
+            .contentShape(Rectangle())
+            .help(edge.title)
+            .accessibilityLabel(edge.title)
+            .gesture(edgeDrag(edge, clip: clip))
+    }
+
+    private func waveformEdgeHandle(_ edge: ClipEdge, clip: TimelineClip, track: TrackLane, width: Double,
+                                    hasEdge: Bool, showsGrip: Bool) -> some View {
+        let hitWidth = min(16, width / 3)
+        return Color.clear
+            .frame(width: hitWidth, height: laneHeight - 12 - 22)
+            .overlay(alignment: .bottom) {
+                edgeIcon(edge, width: hitWidth)
+                    .padding(.bottom, 2)
+                    .opacity(hasEdge && showsGrip && hitWidth >= 10 ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .help(edge.title)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(edge.title)
+            .accessibilityHidden(!hasEdge)
+            .gesture(edgeDrag(edge, clip: clip, selectingIn: track.id).exclusively(
+                before: TapGesture().onEnded { selectBlock(clip, in: track) }))
+    }
+
+    private func edgeIcon(_ edge: ClipEdge, width: Double) -> some View {
         Image(systemName: edge.icon)
             .font(.system(size: 10, weight: .bold))
             .rotationEffect(.degrees(edge == .fadeOut ? 90 : 0))
             .foregroundStyle(edge.isFade || edge.isStretch ? accent : textStrong)
-            .frame(width: 15, height: 17)
+            .frame(width: width, height: 17)
             .background(canvasColor.opacity(0.94), in: RoundedRectangle(cornerRadius: 3))
             .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(.white.opacity(0.25)) }
-            .contentShape(Rectangle())
-            .help(edge.title)
-            .accessibilityLabel(edge.title)
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("editor-surface"))
-                .updating($edgeDragActive) { _, active, _ in active = true }
-                .onChanged { value in
-                    if model.busy == nil {
-                        edgePreview = edgeAdjustment(edge, clip: clip, delta: value.translation.width / scale)
-                    }
+    }
+
+    private func edgeDrag(_ edge: ClipEdge, clip: TimelineClip, selectingIn track: UUID? = nil) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named("editor-surface"))
+            .updating($edgeDragActive) { _, active, _ in active = true }
+            .onChanged { value in
+                guard model.busy == nil else { return }
+                if let track, !model.selectedClipIDs.contains(clip.id) {
+                    guard case .replace = mouseSelectionMode else { return }
+                    model.select(clip.id, track: track)
                 }
-                .onEnded { value in
-                    edgePreview = nil
-                    guard model.busy == nil else { return }
-                    let adjustment = edgeAdjustment(edge, clip: clip, delta: value.translation.width / scale)
-                    switch edge {
-                    case .fadeIn: model.editClip(clip.id) { $0.fadeIn = adjustment.seconds }
-                    case .fadeOut: model.editClip(clip.id) { $0.fadeOut = adjustment.seconds }
-                    case .trimStart, .trimEnd:
-                        model.trimClip(clip.id, leading: edge == .trimStart,
-                                       sourceTime: adjustment.seconds, preservePlacement: true)
-                    case .stretchStart, .stretchEnd:
-                        model.stretchClip(clip.id, rate: adjustment.rate, position: adjustment.position)
-                    }
-                })
+                edgePreview = edgeAdjustment(edge, clip: clip, delta: value.translation.width / scale)
+            }
+            .onEnded { value in
+                edgePreview = nil
+                guard model.busy == nil, track == nil || model.selectedClipIDs.contains(clip.id) else { return }
+                let adjustment = edgeAdjustment(edge, clip: clip, delta: value.translation.width / scale)
+                switch edge {
+                case .fadeIn: model.editClip(clip.id) { $0.fadeIn = adjustment.seconds }
+                case .fadeOut: model.editClip(clip.id) { $0.fadeOut = adjustment.seconds }
+                case .trimStart, .trimEnd:
+                    model.trimClip(clip.id, leading: edge == .trimStart,
+                                   sourceTime: adjustment.seconds, preservePlacement: true)
+                case .stretchStart, .stretchEnd:
+                    model.stretchClip(clip.id, rate: adjustment.rate, position: adjustment.position)
+                }
+            }
     }
 
     private func edgeAdjustment(_ edge: ClipEdge, clip: TimelineClip, delta: Double) -> ClipEdgePreview {
@@ -2125,7 +2199,7 @@ private struct Editor: View {
                 }
                 if !available {
                     Button("讀取 Stem") { model.prepareStems(for: clip.id) }
-                        .help("透過本機 Stemd 分離原曲，供這首歌的各個片段使用")
+                        .help("在本機分離原曲，供這首歌的各個片段使用。內建模型限非商業使用。")
                 }
             }
             if let progress = model.stemProgress, progress.sourceID == clip.source {

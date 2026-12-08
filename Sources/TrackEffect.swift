@@ -144,11 +144,15 @@ final class TrackDJProcessor {
 }
 
 struct VST3Effect: Codable, Hashable, Sendable {
+    fileprivate static let bundledPrefix = "bundled:"
+
     let bundlePath: String
     let name: String
     var classID: String? = nil
     var parameterValues: [UInt32: Double] = [:]
     var bypassed = false
+
+    var isBundled: Bool { bundlePath.hasPrefix(Self.bundledPrefix) }
 }
 
 enum TrackEffect: Codable, Hashable, Sendable, Identifiable {
@@ -174,6 +178,11 @@ enum TrackEffect: Codable, Hashable, Sendable, Identifiable {
         case .audioUnit: return "Audio Unit"
         case .vst3: return "VST3"
         }
+    }
+
+    var isBundled: Bool {
+        if case .vst3(let unit) = self { return unit.isBundled }
+        return false
     }
 
     var bypassed: Bool {
@@ -243,7 +252,11 @@ enum VST3Host {
         let value: Double
     }
 
-    private static var pluginFolders: [URL] {
+    private static var bundledFolder: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns", isDirectory: true)
+    }
+
+    private static var externalPluginFolders: [URL] {
         let path = "Library/Audio/Plug-Ins/VST3"
         return [URL(fileURLWithPath: "/", isDirectory: true).appendingPathComponent(path),
                 FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(path)]
@@ -251,14 +264,24 @@ enum VST3Host {
 
     static func availableEffects() -> [VST3Effect] {
         var effects: [String: VST3Effect] = [:]
-        for root in pluginFolders {
+        for root in [bundledFolder] + externalPluginFolders {
             guard let contents = FileManager.default.enumerator(at: root,
                 includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in contents {
                 guard url.pathExtension.lowercased() == "vst3" else { continue }
                 contents.skipDescendants()
-                guard let installed = trustedBundle(url) else { continue }
-                for effect in Self.effects(in: installed) {
+                guard let bundle = trustedBundle(url, in: root) else { continue }
+                let location: String
+                if root == bundledFolder {
+                    let parent = bundle.deletingLastPathComponent().path
+                    guard parent == root.resolvingSymlinksInPath().standardizedFileURL.path else {
+                        continue
+                    }
+                    location = VST3Effect.bundledPrefix + url.lastPathComponent
+                } else {
+                    location = bundle.path
+                }
+                for effect in Self.effects(in: bundle, location: location) {
                     effects["\(effect.bundlePath)#\(effect.classID ?? "-")"] = effect
                 }
             }
@@ -266,7 +289,7 @@ enum VST3Host {
         return effects.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    private static func effects(in bundle: URL) -> [VST3Effect] {
+    private static func effects(in bundle: URL, location: String) -> [VST3Effect] {
         let metadata = bundle.appendingPathComponent("Contents/Resources/moduleinfo.json")
         let size = (try? metadata.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let decoder = JSONDecoder()
@@ -276,10 +299,10 @@ enum VST3Host {
             return manifest.classes.compactMap { unit in
                 guard unit.category == "Audio Module Class", !(unit.categories ?? []).contains("Instrument"),
                       unit.id.utf8.count == 32, unit.id.allSatisfy(\.isHexDigit) else { return nil }
-                return VST3Effect(bundlePath: bundle.path, name: unit.name, classID: unit.id.uppercased())
+                return VST3Effect(bundlePath: location, name: unit.name, classID: unit.id.uppercased())
             }
         }
-        return [VST3Effect(bundlePath: bundle.path, name: bundle.deletingPathExtension().lastPathComponent)]
+        return [VST3Effect(bundlePath: location, name: bundle.deletingPathExtension().lastPathComponent)]
     }
 
     static func parameters(for effect: VST3Effect) async throws -> [MasterEffectParameter] {
@@ -299,18 +322,31 @@ enum VST3Host {
         _ = try await run(effect, command: "render", arguments: [source.path, destination.path], limit: 180)
     }
 
-    private static func trustedBundle(_ url: URL) -> URL? {
+    private static func trustedBundle(_ url: URL, in root: URL) -> URL? {
         let canonical = url.resolvingSymlinksInPath().standardizedFileURL
-        let installed = pluginFolders.contains {
-            canonical.path.hasPrefix($0.resolvingSymlinksInPath().standardizedFileURL.path + "/")
-        }
-        guard url.isFileURL, canonical.pathExtension.lowercased() == "vst3", installed,
+        let trustedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        guard url.isFileURL, canonical.pathExtension.lowercased() == "vst3",
+              canonical.path.hasPrefix(trustedRoot + "/"),
               (try? canonical.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
         return canonical
     }
 
+    private static func resolveBundle(for effect: VST3Effect) -> URL? {
+        if effect.isBundled {
+            let name = String(effect.bundlePath.dropFirst(VST3Effect.bundledPrefix.count))
+            guard !name.contains("/"), (name as NSString).pathExtension.lowercased() == "vst3" else { return nil }
+            return trustedBundle(bundledFolder.appendingPathComponent(name, isDirectory: true), in: bundledFolder)
+        }
+        guard effect.bundlePath.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: effect.bundlePath)
+        return externalPluginFolders.lazy.compactMap { trustedBundle(url, in: $0) }.first
+    }
+
     private static func run(_ effect: VST3Effect, command: String, arguments: [String], limit: TimeInterval) async throws -> Data {
-        guard let bundle = trustedBundle(URL(fileURLWithPath: effect.bundlePath)) else {
+        guard let bundle = resolveBundle(for: effect) else {
+            if effect.isBundled {
+                throw SessionIssue(message: "找不到內建 VST3「\(effect.name)」。請重新解壓縮完整 App。")
+            }
             throw SessionIssue(message: "找不到 VST3「\(effect.name)」。請確認仍安裝在 Mac 的 VST3 外掛資料夾。")
         }
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/BeatBlocksVST3Host")
@@ -345,7 +381,6 @@ enum VST3Host {
                 try Task.checkCancellation()
                 throw SessionIssue(message: "VST3「\(effect.name)」處理逾時。可先旁通這個外掛。")
             }
-            process.waitUntilExit()
             let size = (try? response.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let data = size > 0 && size <= 1_000_000 ? (try? Data(contentsOf: response)) ?? Data() : Data()
             guard process.terminationStatus == 0 else {

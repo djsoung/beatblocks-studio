@@ -20,7 +20,7 @@ enum MP3Export {
             switch self {
             case .invalidSource: return "找不到可讀取的 WAV 混音檔。"
             case .invalidDestination: return "請選擇不同的檔名和 MP3 儲存位置。"
-            case .encoderUnavailable: return "找不到 MP3 編碼器。請安裝支援 libmp3lame 的 FFmpeg 或 LAME，或選用 WAV 匯出。"
+            case .encoderUnavailable: return "找不到 MP3 編碼器。請重新解壓縮完整的 BeatBlocks Studio，或選用 WAV 匯出。"
             case .encodingFailed(let details): return "MP3 編碼失敗。\(details)"
             case .invalidResult: return "編碼器輸出的檔案無法讀取，或格式未達 48 kHz 立體聲。"
             case .cannotSave(let details): return "無法儲存 MP3。\(details)"
@@ -95,6 +95,11 @@ enum MP3Export {
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
         var seen: Set<String> = []
         var result: [(Encoder, URL)] = []
+        let bundledLAME = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/lame")
+        if isRegularFile(bundledLAME), fileManager.isExecutableFile(atPath: bundledLAME.path) {
+            result.append((.lame, bundledLAME))
+            seen.insert(bundledLAME.resolvingSymlinksInPath().path)
+        }
         for encoder in Encoder.allCases {
             for folder in folders {
                 let url = folder.appendingPathComponent(encoder.rawValue).resolvingSymlinksInPath()

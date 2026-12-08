@@ -1,0 +1,32 @@
+LAME 3.100 standalone MP3 encoder
+
+BeatBlocks Studio invokes the LAME executable in Contents/Helpers/lame for
+MP3 export. The encoder is distributed under the GNU Library General Public
+License version 2. See COPYING.txt and the upstream LICENSE.txt.
+
+Copyright (c) 1999–2011 The LAME Project.
+Copyright (c) 1999–2001 Mark Taylor.
+Copyright (c) 1998 Mike Cheng.
+Additional copyright notices appear in the accompanying source.
+
+The matching unmodified source archive (lame-3.100.tar.gz) is in this
+directory in the built application. Its SHA-256 is
+ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e.
+
+Project and source release:
+https://lame.sourceforge.io/
+https://sourceforge.net/projects/lame/files/lame/3.100/
+
+To rebuild on Apple Silicon macOS with the Xcode command-line tools:
+
+  tar -xzf lame-3.100.tar.gz
+  cd lame-3.100
+  CC=/usr/bin/clang CFLAGS='-O2 -arch arm64 -mmacosx-version-min=14.0' \
+    LDFLAGS='-arch arm64 -mmacosx-version-min=14.0' \
+    ./configure --build=aarch64-apple-darwin --host=aarch64-apple-darwin \
+      --disable-shared --enable-static --disable-decoder --with-fileio=lame \
+      --without-libiconv-prefix --without-gtk --disable-gtktest
+  make
+
+The resulting frontend/lame is a standalone executable with libmp3lame
+linked statically. The BeatBlocks source build uses these same commands.

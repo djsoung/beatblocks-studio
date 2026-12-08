@@ -5,11 +5,13 @@ extension View {
     @MainActor
     func editorShortcuts(model: SessionModel, editingTimeline: Bool,
                          onSourcePlayback: @escaping () -> Void, onSourceMarker: @escaping () -> Void,
-                         onSelectTool: @escaping (TimelineTool) -> Void, onGainLine: @escaping () -> Void) -> some View {
+                         onSelectTool: @escaping (TimelineTool) -> Void, onGainLine: @escaping () -> Void,
+                         onTimelineZoom: @escaping (Double) -> Void, onToggleWorkspace: @escaping () -> Void) -> some View {
         background(alignment: .topLeading) {
             EditorKeyHandler(model: model, editingTimeline: editingTimeline,
                              onSourcePlayback: onSourcePlayback, onSourceMarker: onSourceMarker,
-                             onSelectTool: onSelectTool, onGainLine: onGainLine)
+                             onSelectTool: onSelectTool, onGainLine: onGainLine,
+                             onTimelineZoom: onTimelineZoom, onToggleWorkspace: onToggleWorkspace)
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -24,6 +26,8 @@ private struct EditorKeyHandler: NSViewRepresentable {
     let onSourceMarker: () -> Void
     let onSelectTool: (TimelineTool) -> Void
     let onGainLine: () -> Void
+    let onTimelineZoom: (Double) -> Void
+    let onToggleWorkspace: () -> Void
 
     func makeNSView(context: Context) -> KeyMonitorView {
         let view = KeyMonitorView()
@@ -38,6 +42,8 @@ private struct EditorKeyHandler: NSViewRepresentable {
         nsView.onSourceMarker = onSourceMarker
         nsView.onSelectTool = onSelectTool
         nsView.onGainLine = onGainLine
+        nsView.onTimelineZoom = onTimelineZoom
+        nsView.onToggleWorkspace = onToggleWorkspace
     }
 
     static func dismantleNSView(_ nsView: KeyMonitorView, coordinator: Void) {
@@ -52,6 +58,8 @@ private final class KeyMonitorView: NSView {
     var onSourceMarker: () -> Void = {}
     var onSelectTool: (TimelineTool) -> Void = { _ in }
     var onGainLine: () -> Void = {}
+    var onTimelineZoom: (Double) -> Void = { _ in }
+    var onToggleWorkspace: () -> Void = {}
     private var monitor: Any?
 
     override func viewDidMoveToWindow() {
@@ -85,6 +93,17 @@ private final class KeyMonitorView: NSView {
 
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = shortcutCharacter(event)
+        if editingTimeline, modifiers.isEmpty || modifiers == .shift {
+            // The keypad plus and Shift–Equal can arrive with different character payloads.
+            if key == "+" || event.keyCode == 69 || (modifiers == .shift && event.keyCode == 24) {
+                onTimelineZoom(TimelineZoom.buttonFactor)
+                return nil
+            }
+            if modifiers.isEmpty, key == "-" || event.keyCode == 78 {
+                onTimelineZoom(1 / TimelineZoom.buttonFactor)
+                return nil
+            }
+        }
         if modifiers.isEmpty {
             switch event.keyCode {
             case 49 where editingTimeline ? model.session.duration > 0 || model.previewingSource
@@ -102,6 +121,9 @@ private final class KeyMonitorView: NSView {
                 break
             }
             switch key {
+            case "0":
+                if !event.isARepeat { onToggleWorkspace() }
+                return nil
             case "m":
                 if !event.isARepeat {
                     if editingTimeline { model.addMarker() }
@@ -165,6 +187,8 @@ private final class KeyMonitorView: NSView {
         case 12: return "q"
         case 14: return "e"
         case 15: return "r"
+        case 27: return "-"
+        case 29, 82: return "0"
         case 46: return "m"
         default: return nil
         }

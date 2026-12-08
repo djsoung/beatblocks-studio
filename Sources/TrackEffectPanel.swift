@@ -20,10 +20,10 @@ struct TrackEffectPanel: View {
             )) {
                 Text(AppText.label("無效果")).tag(nil as String?)
                 if let selected, !effects.contains(where: { $0.id == selected.id }) {
-                    Text(verbatim: "\(selected.name) · \(selected.formatName)").tag(Optional(selected.id))
+                    Text(verbatim: effectLabel(selected)).tag(Optional(selected.id))
                 }
                 ForEach(effects) { effect in
-                    Text(verbatim: "\(effect.name) · \(effect.formatName)").tag(Optional(effect.id))
+                    Text(verbatim: effectLabel(effect)).tag(Optional(effect.id))
                 }
             }
             if let selected {
@@ -49,6 +49,11 @@ struct TrackEffectPanel: View {
         .padding(14)
         .onAppear { effects = TrackEffect.availableEffects() }
         .task(id: selected) { await loadParameters(selected) }
+    }
+
+    private func effectLabel(_ effect: TrackEffect) -> String {
+        let format = effect.isBundled ? AppText.label("內建 VST3") : effect.formatName
+        return "\(effect.name) · \(format)"
     }
 
     private func parameterControls(_ effect: TrackEffect) -> some View {

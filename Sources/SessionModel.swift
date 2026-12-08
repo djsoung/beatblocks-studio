@@ -1549,22 +1549,43 @@ final class SessionModel: ObservableObject {
         analyzeSource(sourceID, bpm: bpm, firstBeat: firstBeat, recut: nil)
     }
 
-    func recutTarget(for sourceID: UUID) -> BeatGridRecutTarget? {
-        recutPlan(for: sourceID)?.target
+    func recutTarget(for sourceID: UUID, at clipID: UUID? = nil) -> BeatGridRecutTarget? {
+        recutPlan(for: sourceID, at: clipID)?.target
     }
 
-    func reanalyzeAndRecut(_ sourceID: UUID) {
+    func reanalyzeAndRecut(_ sourceID: UUID, at clipID: UUID? = nil) {
         guard let source = media(sourceID), let bpm = source.bpm else { return }
-        reanalyzeAndRecut(sourceID, bpm: bpm, firstBeat: source.firstBeat)
+        reanalyzeAndRecut(sourceID, bpm: bpm, firstBeat: source.firstBeat, at: clipID)
     }
 
-    func reanalyzeAndRecut(_ sourceID: UUID, bpm: Double, firstBeat: Double) {
+    func reanalyzeAndRecut(_ sourceID: UUID, bpm: Double, firstBeat: Double, at clipID: UUID? = nil) {
         guard busy == nil else { return }
-        guard let recut = recutPlan(for: sourceID) else {
+        guard let recut = recutPlan(for: sourceID, at: clipID) else {
             error = "請選取時間軸上的整首歌，或選取仍連續完整的自動分析段落。"
             return
         }
         analyzeSource(sourceID, bpm: bpm, firstBeat: firstBeat, recut: recut)
+    }
+
+    func canRestoreUncut(_ sourceID: UUID, at clipID: UUID) -> Bool {
+        guard let plan = recutPlan(for: sourceID, at: clipID) else { return false }
+        return plan.originalClips.count > 1 && !plan.needsOriginalAnalysis
+    }
+
+    func restoreUncut(_ sourceID: UUID, at clipID: UUID) {
+        guard busy == nil, let source = media(sourceID), let plan = recutPlan(for: sourceID, at: clipID),
+              plan.originalClips.count > 1, !plan.needsOriginalAnalysis else { return }
+        var whole = plan.whole
+        whole.title = source.label
+        whole.splitGroup = nil
+        whole.analyzedRange = nil
+        var project = session
+        do {
+            try replaceAnalyzedClips(plan, with: [whole], in: &project)
+            change(label: "還原成整首") { $0 = project }
+            assignSelection(groupedClipIDs(containing: whole.id), primary: whole.id, track: plan.target.trackID)
+            status = "已還原成整首・\(source.label)"
+        } catch { self.error = error.localizedDescription }
     }
 
     private struct BeatGridRecutPlan: Sendable {
@@ -1574,8 +1595,13 @@ final class SessionModel: ObservableObject {
         let needsOriginalAnalysis: Bool
     }
 
-    private func recutPlan(for sourceID: UUID) -> BeatGridRecutPlan? {
+    private func recutPlan(for sourceID: UUID, at clipID: UUID? = nil) -> BeatGridRecutPlan? {
         guard let source = media(sourceID) else { return nil }
+        if let clipID {
+            guard let lane = session.tracks.first(where: { $0.clips.contains(where: { $0.id == clipID }) }),
+                  let index = lane.clips.firstIndex(where: { $0.id == clipID && $0.source == sourceID }) else { return nil }
+            return recutPlan(for: source, in: lane, at: index)
+        }
         if let selected = selectedClip, selected.source == sourceID,
            let lane = session.tracks.first(where: { $0.clips.contains(where: { $0.id == selected.id }) }),
            let index = lane.clips.firstIndex(where: { $0.id == selected.id }) {
@@ -1727,6 +1753,16 @@ final class SessionModel: ObservableObject {
     }
 
     private func recutTrack(_ plan: BeatGridRecutPlan, sections: [SourceSegment], in project: inout MusicSession) throws {
+        let cuts = analyzedTimelineClips(from: plan.whole, sections: sections)
+        guard let first = cuts.first, let last = cuts.last,
+              first.fadeIn <= first.duration, last.fadeOut <= last.duration else {
+            throw SessionIssue(message: "目前的淡入或淡出比新的首段或尾段長，請先調整淡化。")
+        }
+        try replaceAnalyzedClips(plan, with: cuts, in: &project)
+    }
+
+    private func replaceAnalyzedClips(_ plan: BeatGridRecutPlan, with cuts: [TimelineClip],
+                                      in project: inout MusicSession) throws {
         guard let laneIndex = project.tracks.firstIndex(where: { $0.id == plan.target.trackID }),
               let lower = project.tracks[laneIndex].clips.firstIndex(where: { $0.id == plan.whole.id }) else {
             throw SessionIssue(message: "找不到要重新切割的時間軸片段。")
@@ -1735,11 +1771,6 @@ final class SessionModel: ObservableObject {
         let existing = project.tracks[laneIndex].clips
         guard upper <= existing.count, existing[lower..<upper].elementsEqual(plan.originalClips) else {
             throw SessionIssue(message: "這組時間軸片段已變更，請重新選取片段。")
-        }
-        let cuts = analyzedTimelineClips(from: plan.whole, sections: sections)
-        guard let first = cuts.first, let last = cuts.last,
-              first.fadeIn <= first.duration, last.fadeOut <= last.duration else {
-            throw SessionIssue(message: "目前的淡入或淡出比新的首段或尾段長，請先調整淡化。")
         }
         project.tracks[laneIndex].clips.replaceSubrange(lower..<upper, with: cuts)
     }
