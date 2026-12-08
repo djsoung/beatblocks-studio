@@ -183,7 +183,6 @@ fi
 /usr/bin/sed -e "/^<html /s/data-edition=\"pro\"/data-edition=\"$edition\"/" \
     -e "s/BeatBlocks Studio PRO/$product/g" \
     "$root/docs/index.html" > "$bundle/Contents/Resources/使用說明.html"
-/usr/bin/ditto "$root/docs/dj-soung-logo.png" "$bundle/Contents/Resources/dj-soung-logo.png"
 chmod 644 "$bundle/Contents/Resources/dj-soung-logo.png"
 /usr/bin/ditto "$root/LICENSE" "$bundle/Contents/Resources/BeatBlocks-LICENSE.txt"
 cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -199,8 +198,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>$product</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.10.6</string>
-    <key>CFBundleVersion</key><string>24</string>
+    <key>CFBundleShortVersionString</key><string>0.10.7</string>
+    <key>CFBundleVersion</key><string>25</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

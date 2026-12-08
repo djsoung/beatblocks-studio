@@ -135,6 +135,7 @@ private struct BeatBlocksAboutCommands: Commands {
 }
 
 private struct BeatBlocksAboutView: View {
+    @Environment(\.colorScheme) private var colorScheme
     private let producerWebsite = URL(string: "https://www.twstreetdance.com/")!
     private let producerLogo = Bundle.main.url(forResource: "dj-soung-logo", withExtension: "png")
         .flatMap { NSImage(contentsOf: $0) }
@@ -161,10 +162,7 @@ private struct BeatBlocksAboutView: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 154)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color(red: 0.07, green: 0.08, blue: 0.10),
-                                    in: RoundedRectangle(cornerRadius: 8))
+                        .shadow(color: .black.opacity(colorScheme == .light ? 0.7 : 0), radius: 1.5)
                 } else {
                     Text("DJ Soung")
                 }
@@ -179,7 +177,8 @@ private struct BeatBlocksAboutView: View {
 private struct Editor: View {
     @ObservedObject var model: SessionModel
     @State private var scale = 17.0
-    @AppStorage("beatblocks.trackHeight") private var trackHeight = 112.0
+    @AppStorage("beatblocks.trackHeight") private var savedTrackHeight = 112.0
+    @State private var trackHeightPreview: Double?
     @AppStorage("beatblocks.showDJTrackControls") private var showDJTrackControls = false
     @AppStorage("beatblocks.multitrackPlaybackFollow") private var multitrackPlaybackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.djTrackPanelWidth") private var djTrackPanelWidth = 216.0
@@ -203,7 +202,7 @@ private struct Editor: View {
     @State private var sourceFocus: TimelineFocus?
     @State private var sourceZoomRequest: SourceZoomRequest?
     @AppStorage("beatblocks.shortcutProfile") private var shortcutProfile: ShortcutProfile = .beatBlocks
-    @AppStorage("beatblocks.sourceDJControls") private var sourceDJControlsVisible = false
+    @AppStorage("beatblocks.sourceDJControls") private var sourceDJControlsVisible = true
     @State private var sourceOriginal = false
     @State private var sourceDJSettings: [UUID: SourceAuditionSettings] = [:]
     @State private var sourceAuditioning = false
@@ -224,7 +223,7 @@ private struct Editor: View {
     @State private var tempoReferenceClip: UUID?
     @State private var clipGridOpen = false
     @State private var pairFadeOpen = false
-    @State private var laneFrames: [UUID: CGRect] = [:]
+    @State private var laneGeometry = TimelineLaneGeometry()
     @State private var timelineViewport = CGRect.zero
     @State private var dragPreview: DragPreview?
     @State private var marquee: MarqueeSelection?
@@ -245,6 +244,7 @@ private struct Editor: View {
     @GestureState private var djTrackPanelDrag = 0.0
     private let trackHeightLimits = TimelineZoom.trackHeightLimits
     private let fadeGripSize = 20.0
+    private var trackHeight: Double { trackHeightPreview ?? savedTrackHeight }
     private var djTrackSizeFraction: Double { min(1, max(0, (trackHeight - trackHeightLimits.lowerBound) / 32)) }
     private var laneHeight: Double { trackHeight + (showDJTrackControls ? 58 + 24 * djTrackSizeFraction : 0) }
     private var trackHeaderWidth: Double {
@@ -330,7 +330,7 @@ private struct Editor: View {
         .coordinateSpace(name: "editor-surface")
 
         let gestureState = decorated
-        .onPreferenceChange(LaneFrames.self) { laneFrames = $0 }
+        .onPreferenceChange(LaneFrames.self) { laneGeometry.frames = $0 }
         .onPreferenceChange(TimelineViewport.self) { timelineViewport = $0 }
         .onChange(of: blockDragActive) { _, active in if !active { dragPreview = nil } }
         .onChange(of: edgeDragActive) { _, active in if !active { edgePreview = nil } }
@@ -1200,13 +1200,28 @@ private struct Editor: View {
                 .accessibilityHidden(true)
             Slider(value: Binding(
                 get: { TimelineZoom.sliderFraction(for: trackHeight, in: trackHeightLimits) },
-                set: { trackHeight = TimelineZoom.scale(forSliderFraction: $0, in: trackHeightLimits) }
-            ), in: 0...1)
-                .frame(width: 88)
+                set: { updateTrackHeight(TimelineZoom.scale(forSliderFraction: $0, in: trackHeightLimits)) }
+            ), in: 0...1, onEditingChanged: trackHeightEditingChanged)
+                .frame(minWidth: 92, idealWidth: 124, maxWidth: 148)
                 .accessibilityLabel("波形高度")
                 .accessibilityValue(Text(verbatim: String(format: "%.0f pt", trackHeight)))
         }
         .help("調整波形高度，也可在音軌名稱區滾動滑鼠滾輪")
+    }
+
+    private func updateTrackHeight(_ height: Double) {
+        guard height != trackHeight else { return }
+        if trackHeightPreview != nil { trackHeightPreview = height }
+        else { savedTrackHeight = height }
+    }
+
+    private func trackHeightEditingChanged(_ editing: Bool) {
+        if editing {
+            trackHeightPreview = savedTrackHeight
+        } else if let height = trackHeightPreview {
+            if height != savedTrackHeight { savedTrackHeight = height }
+            trackHeightPreview = nil
+        }
     }
 
     private var timeline: some View {
@@ -1226,7 +1241,8 @@ private struct Editor: View {
                         VStack(spacing: 0) {
                             ForEach(model.session.tracks) { track in trackHeader(track) }
                         }
-                        .trackHeightWheel(height: $trackHeight, limits: trackHeightLimits)
+                        .trackHeightWheel(height: Binding(get: { trackHeight }, set: updateTrackHeight),
+                                          limits: trackHeightLimits)
                     }
                     .frame(width: trackHeaderWidth)
                     .overlay(alignment: .trailing) {
@@ -1700,7 +1716,7 @@ private struct Editor: View {
         guard !frame.isNull else { return MarqueeSelection(frame: .zero, ids: [], mode: mode) }
         var hit: Set<UUID> = []
         for track in model.session.tracks {
-            guard let lane = laneFrames[track.id], lane.intersects(frame) else { continue }
+            guard let lane = laneGeometry.frames[track.id], lane.intersects(frame) else { continue }
             for clip in track.clips {
                 let bounds = CGRect(x: lane.minX + clip.position * scale, y: lane.minY + 6,
                                     width: max(5, clip.duration * scale), height: laneHeight - 12)
@@ -1776,7 +1792,7 @@ private struct Editor: View {
         if kind == .clip,
            let origin = model.session.tracks.first(where: { $0.clips.contains { $0.id == id } }),
            let clip = origin.clips.first(where: { $0.id == id }),
-           let originFrame = laneFrames[origin.id] {
+           let originFrame = laneGeometry.frames[origin.id] {
             let grabOffset = (value.startLocation.x - originFrame.minX) / scale - clip.position
             time -= min(clip.duration, max(0, grabOffset))
             if let firstBeat = model.firstBeatTime(in: clip) {
@@ -1812,7 +1828,7 @@ private struct Editor: View {
 
     private func laneAt(_ point: CGPoint) -> (UUID, CGRect)? {
         guard timelineViewport.contains(point), point.x >= timelineViewport.minX + trackHeaderWidth,
-              let lane = laneFrames.first(where: { $0.value.contains(point) }) else { return nil }
+              let lane = laneGeometry.frames.first(where: { $0.value.contains(point) }) else { return nil }
         return (lane.key, lane.value)
     }
 
@@ -3537,6 +3553,11 @@ private struct ClipFadeShape: View {
         context.fill(shade, with: .color(canvasColor.opacity(0.52)))
         context.stroke(line, with: .color(accent.opacity(0.9)), lineWidth: 1.5)
     }
+}
+
+private final class TimelineLaneGeometry {
+    // Drag and drop reads these frames. Publishing them would relayout the lanes again.
+    var frames: [UUID: CGRect] = [:]
 }
 
 private struct LaneFrames: PreferenceKey {

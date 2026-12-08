@@ -166,6 +166,17 @@ private struct StereoWaveformCanvas: View, Equatable {
     let showChannelLines: Bool
 
     private let columnsLimit = 4_096
+    private static let peakStrips: NSCache<NSString, PeakStrip> = {
+        let cache = NSCache<NSString, PeakStrip>()
+        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.countLimit = 1_024
+        return cache
+    }()
+
+    private final class PeakStrip {
+        let peaks: [AudioEnvelope.Peak]
+        init(_ peaks: [AudioEnvelope.Peak]) { self.peaks = peaks }
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.envelope.renderID == rhs.envelope.renderID && lhs.sourceStart == rhs.sourceStart
@@ -253,7 +264,15 @@ private struct StereoWaveformCanvas: View, Equatable {
     private func appendPeaks(channel: Int, frames: Range<Double>, width: Double, center: Double,
                              height: Double, wave: inout Path) {
         let columns = max(1, Int(min(width.rounded(.up), Double(columnsLimit))))
-        let peaks = envelope.peaks(for: channel, frames: frames, columns: columns)
+        let key = "\(envelope.renderID):\(channel):\(frames.lowerBound.bitPattern):\(frames.upperBound.bitPattern):\(columns)" as NSString
+        let peaks: [AudioEnvelope.Peak]
+        if let cached = Self.peakStrips.object(forKey: key) {
+            peaks = cached.peaks
+        } else {
+            peaks = envelope.peaks(for: channel, frames: frames, columns: columns)
+            Self.peakStrips.setObject(PeakStrip(peaks), forKey: key,
+                                      cost: MemoryLayout<AudioEnvelope.Peak>.stride * peaks.count)
+        }
         let pitch = width / Double(columns)
         for (index, peak) in peaks.enumerated() {
             let x = (Double(index) + 0.5) * pitch

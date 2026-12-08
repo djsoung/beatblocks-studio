@@ -126,20 +126,20 @@ enum AuditionSessionImport {
     static func load(_ plan: Plan, relinked: [String: URL] = [:]) throws -> Result {
         var sources: [SourceMedia] = []
         var audio: [UUID: SongAudio] = [:]
-        var decodedFiles: [URL: SongAudio] = [:]
+        var analyzedFiles: [URL: (audio: SongAudio, analysis: SongAnalysis)] = [:]
         let allClips = plan.tracks.flatMap(\.clips)
         for media in plan.media {
             guard let path = relinked[media.id] ?? media.resolvedURL,
                   let url = readableFile(path) else {
                 throw issue("找不到 Audition 專案使用的音檔「%@」。", media.name)
             }
+            let cached = analyzedFiles[url]
             let decoded: SongAudio
-            if let cached = decodedFiles[url] {
-                decoded = cached
+            if let cached {
+                decoded = cached.audio
             } else {
                 do { decoded = try AudioIO.load(url) }
                 catch { throw issue("無法讀取 Audition 專案的音檔「%@」。", url.lastPathComponent) }
-                decodedFiles[url] = decoded
             }
             guard decoded.duration > 0 else { throw issue("無法讀取 Audition 專案的音檔「%@」。", url.lastPathComponent) }
             for clip in allClips where clip.source == media.sourceID {
@@ -147,8 +147,21 @@ enum AuditionSessionImport {
                     throw issue("音檔「%@」的長度不足以涵蓋片段「%@」。", url.lastPathComponent, clip.title)
                 }
             }
+            let analysis: SongAnalysis
+            if let cached {
+                analysis = cached.analysis
+            } else {
+                analysis = SongAnalyzer.analyze(decoded, cueTimes: AudioIO.cueTimes(url))
+                analyzedFiles[url] = (decoded, analysis)
+            }
+            let segments = analysis.sections.map {
+                SourceSegment(title: $0.title, start: $0.start, end: $0.end)
+            }
             sources.append(SourceMedia(id: media.sourceID, path: url.path, duration: decoded.duration,
-                        firstBeat: 0, segments: [SourceSegment(title: "全曲", start: 0, end: decoded.duration)], waveform: []))
+                        bpm: analysis.bpm, firstBeat: analysis.firstBeat, beatGridDiagnostics: analysis.beatGridDiagnostics,
+                        segments: segments.isEmpty
+                            ? [SourceSegment(title: "全曲", start: 0, end: decoded.duration)] : segments,
+                        waveform: analysis.waveform))
             audio[media.sourceID] = decoded
         }
         return Result(project: MusicSession(sources: sources, tracks: plan.tracks, markers: plan.markers,

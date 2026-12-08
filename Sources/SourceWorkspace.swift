@@ -32,11 +32,11 @@ struct SourceWorkspace: View {
     @State private var measuredViewport: SourceWaveformViewport?
     @State private var sliderAnchor: TimelineFocus?
     @State private var stemDraft: Set<StemPart>?
-    @State private var stemsOpen = false
-    @State private var continuousFXOpen = false
+    @State private var stemsOpen = true
+    @State private var continuousFXOpen = true
     @State private var inlineToolToReveal: InlineTool?
     @State private var insertEffectOpen = false
-    @AppStorage("beatblocks.sourceBeatGridControls") private var showBeatGridControls = false
+    @AppStorage("beatblocks.sourceBeatGridControls") private var showBeatGridControls = true
     @AppStorage("beatblocks.sourcePlaybackFollow") private var playbackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.sourceQuantizationInterval") private var sourceQuantizationInterval: SourceQuantizationInterval = .eightBeats
     @AppStorage("beatblocks.sourceQuantizationLineWidth") private var sourceQuantizationLineWidth: SourceQuantizationLineWidth = .thin
@@ -92,9 +92,6 @@ struct SourceWorkspace: View {
             measuredViewport = nil
             sliderAnchor = nil
             stemDraft = nil
-            stemsOpen = false
-            continuousFXOpen = false
-            inlineToolToReveal = nil
             insertEffectOpen = false
             reveal(TimelineFocus(time: 0))
         }
