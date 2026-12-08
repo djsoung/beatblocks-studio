@@ -138,7 +138,7 @@ private struct ClipGainCurve: Shape {
     func path(in rect: CGRect) -> Path { path }
 }
 
-private struct ClipGainPlot {
+struct ClipGainPlot {
     let sourceRange: ClosedRange<Double>
     let size: CGSize
 
@@ -161,7 +161,7 @@ private struct ClipGainPlot {
         return CGPoint(x: x, y: y(for: point.decibels))
     }
 
-    func curve(for envelope: ClipGainEnvelope) -> ClipGainCurve {
+    fileprivate func curve(for envelope: ClipGainEnvelope) -> ClipGainCurve {
         var path = Path()
         path.move(to: CGPoint(x: 0, y: y(for: envelope.decibels(at: sourceRange.lowerBound))))
         for point in envelope.points where sourceRange.contains(point.time) {

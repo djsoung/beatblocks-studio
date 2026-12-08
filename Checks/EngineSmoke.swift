@@ -1712,6 +1712,71 @@ func checkClipGainEnvelope(in directory: URL) throws {
     print("Clip gain: stereo dB interpolation, source-time rate and pitch modes, fades, effect tails, and playback/export verified")
 }
 
+func checkClipPanEnvelope(in directory: URL) throws {
+    let first = ClipPanPoint(time: 0.65, pan: -1)
+    let last = ClipPanPoint(time: 1.6, pan: 1)
+    let curve = ClipPanEnvelope([ClipPanPoint(time: 1.6, pan: -0.5),
+                                 ClipPanPoint(id: last.id, time: 1.8, pan: 0), last, first,
+                                 ClipPanPoint(time: .nan, pan: 0)])
+    try require(curve.points == [first, last] && curve.pan(at: 0.2) == -1 && curve.pan(at: 1.8) == 1,
+                "Clip pan failed to hold endpoints or normalize duplicate and invalid points")
+    try require(abs(curve.pan(at: 1.125)) < 0.000_001 && ClipPanEnvelope([], basePan: 2).pan(at: 0.8) == 1,
+                "Clip pan failed to interpolate or constrain out-of-range balance")
+
+    let sampleRate = 48_000.0
+    let samples = (0..<Int(sampleRate * 2)).map { frame in Float(0.25 * sin(2 * .pi * Double(frame) * 413 / sampleRate)) }
+    let stereo = SongAudio(sampleRate: sampleRate, channels: [samples, samples.map { -0.5 * $0 }])
+    let position = 0.25
+    let sourceStart = 0.4
+    let startFrame = Int(position * sampleRate)
+    let rate = 1.4
+    for preservePitch in [true, false] {
+        let clip = RenderClip(start: sourceStart, end: 1.8, fadeIn: 0.05, fadeOut: 0.05,
+                              crossfade: 0, rate: rate, preservePitch: preservePitch)
+        func render(_ suffix: String, points: [ClipPanPoint]) throws -> SongAudio {
+            let url = directory.appendingPathComponent("clip-pan-\(preservePitch)-\(suffix).wav")
+            let mix = MixClip(audio: stereo, clip: clip, position: position, gain: 0.8, panPoints: points)
+            _ = try AudioIO.mix([mix], to: url)
+            return try AudioIO.load(url)
+        }
+        let baseline = try render("baseline", points: [])
+        let centered = try render("centered", points: [ClipPanPoint(time: 1, pan: 0)])
+        let panned = try render("panned", points: curve.points)
+        try require(baseline.channels == centered.channels && baseline.duration == panned.duration,
+                    "Neutral pan changed channel levels or pan changed clip length")
+        var worst = Float(0)
+        for frame in startFrame..<panned.channels[0].count {
+            let pan = curve.pan(at: sourceStart + Double(frame - startFrame) * rate / sampleRate)
+            let expectedLeft = baseline.channels[0][frame] * Float(1 - max(0, pan))
+            let expectedRight = baseline.channels[1][frame] * Float(1 + min(0, pan))
+            worst = max(worst, abs(panned.channels[0][frame] - expectedLeft), abs(panned.channels[1][frame] - expectedRight))
+        }
+        try require(worst < 0.000_002, "Clip pan lost source-time alignment at variable speed (\(worst))")
+    }
+
+    let trackID = UUID()
+    let clip = RenderClip(start: 0, end: 1, fadeIn: 0, fadeOut: 0, crossfade: 0)
+    let echo = ClipOutEffect(preset: .echoOut, cutoff: 1, beatLength: 0.25)
+    let mono = SongAudio(sampleRate: sampleRate, channels: [samples])
+    let hardRight = MixClip(audio: mono, clip: clip, position: 0, gain: 1, outEffect: echo, trackID: trackID, pan: 1)
+    let meterURL = directory.appendingPathComponent("clip-pan-echo-meter.wav")
+    let mix = try AudioIO.mixWithTrackLevels([hardRight], to: meterURL)
+    let output = try AudioIO.load(meterURL)
+    let tail = Int(sampleRate)..<output.channels[1].count
+    let levels = mix.levels[trackID]?.levels(at: 1.15)
+    try require(output.channels[0].allSatisfy { $0 == 0 } && output.channels[1][tail].contains { abs($0) > 0.01 }
+                && levels.map { $0[0] == TrackLevelEnvelope.floorDB && $0[1] > TrackLevelEnvelope.floorDB } == true,
+                "Mono clip pan leaked into the opposite output, Echo Out tail, or track meter")
+
+    let pluginURL = directory.appendingPathComponent("clip-pan-echo-plugin-input.wav")
+    _ = try AudioIO.mixPluginInput([hardRight], to: pluginURL)
+    let pluginInput = try AudioIO.load(pluginURL)
+    try require(zip(output.channels, pluginInput.channels).allSatisfy { output, input in
+        output.count == input.count && zip(output, input).allSatisfy { abs($0 - $1) < 0.000_002 }
+    }, "Clip pan changed when sent to a track plug-in")
+    print("Clip pan: neutral stereo, source-time trim and speed, mono, Echo Out, meters, and plug-in input verified")
+}
+
 func checkClipOutAudio(in directory: URL) throws {
     let rate = 48_000.0
     let beat = 0.4
@@ -2276,6 +2341,7 @@ struct EngineSmoke {
         print("Checking Echo Out and Reverb Out WAVs")
         try checkClipOutAudio(in: directory)
         try checkClipGainEnvelope(in: directory)
+        try checkClipPanEnvelope(in: directory)
         try checkClipOutBeatDivisions(in: directory)
         try checkVinylBrake(in: directory)
         try await checkMagnetPreview(in: directory)

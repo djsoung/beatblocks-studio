@@ -81,6 +81,8 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     var outEffectStrengthSetting: Double?
     var gainDBSetting: Double?
     var gainPoints: [ClipGainPoint]?
+    var panSetting: Double?
+    var panPoints: [ClipPanPoint]?
     var rate: Double {
         get { rateSetting.map { $0.isFinite ? min(2, max(0.5, $0)) : 1 } ?? 1 }
         set { rateSetting = newValue.isFinite ? min(2, max(0.5, newValue)) : 1 }
@@ -94,6 +96,13 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
         set { gainDBSetting = newValue.isFinite ? min(18, max(-60, newValue)) : nil }
     }
     var gainLinear: Double { pow(10, gainDB / 20) }
+    var pan: Double {
+        get { ClipPanEnvelope.clampedPan(panSetting ?? 0) }
+        set {
+            let value = ClipPanEnvelope.clampedPan(newValue)
+            panSetting = value == 0 ? nil : value
+        }
+    }
     var muted: Bool {
         get { mutedSetting ?? false }
         set { mutedSetting = newValue ? true : nil }
@@ -132,6 +141,8 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
         case pitchLockSetting = "preservePitch"
         case gainDBSetting = "gainDB"
         case gainPoints
+        case panSetting = "pan"
+        case panPoints
     }
 
     func sharesGainEnvelope(with other: TimelineClip) -> Bool {
@@ -140,6 +151,15 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
         let otherPoints = ClipGainEnvelope.normalized(other.gainPoints ?? [])
         return points.elementsEqual(otherPoints) { left, right in
             left.time == right.time && left.decibels == right.decibels
+        }
+    }
+
+    func sharesPanEnvelope(with other: TimelineClip) -> Bool {
+        let points = ClipPanEnvelope.normalized(panPoints ?? [])
+        let otherPoints = ClipPanEnvelope.normalized(other.panPoints ?? [])
+        if points.isEmpty && otherPoints.isEmpty { return pan == other.pan }
+        return points.elementsEqual(otherPoints) { left, right in
+            left.time == right.time && left.pan == right.pan
         }
     }
 
@@ -152,6 +172,7 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
             && outPreset == nil && right.outPreset == nil
             && gainDB == right.gainDB
             && sharesGainEnvelope(with: right)
+            && sharesPanEnvelope(with: right)
             && abs(end - right.start) < 0.000_001 && fadeOut == 0
             && right.fadeIn == 0 && right.transition == 0
     }
@@ -1684,6 +1705,7 @@ final class SessionModel: ObservableObject {
                   abs(clip.position - expected) < tolerance, clip.rate == first.rate,
                   clip.preservePitch == first.preservePitch, clip.gainDB == first.gainDB,
                   clip.sharesGainEnvelope(with: first),
+                  clip.sharesPanEnvelope(with: first),
                   clip.clipGroup == first.clipGroup, clip.muted == first.muted,
                   clip.stemSelection == first.stemSelection, clip.crossfadeFrom == nil,
                   clip.crossfadeWidth == nil, clip.manualCrossfade != true else { return nil }
@@ -2156,7 +2178,7 @@ final class SessionModel: ObservableObject {
     @discardableResult
     func addClipGainPoint(to clipID: UUID, at sourceTime: Double, decibels: Double) -> UUID? {
         guard busy == nil, let clip = timelineClip(clipID),
-              let time = gainPointTime(sourceTime, in: clip), decibels.isFinite else { return nil }
+              let time = boundedEnvelopePointTime(sourceTime, in: clip), decibels.isFinite else { return nil }
         var points = ClipGainEnvelope.normalized(clip.gainPoints ?? [])
         let point: ClipGainPoint
         if let index = points.firstIndex(where: { $0.time == time }) {
@@ -2171,7 +2193,7 @@ final class SessionModel: ObservableObject {
     }
 
     func moveClipGainPoint(_ pointID: UUID, in clipID: UUID, to sourceTime: Double, decibels: Double) {
-        guard busy == nil, let clip = timelineClip(clipID), let time = gainPointTime(sourceTime, in: clip),
+        guard busy == nil, let clip = timelineClip(clipID), let time = boundedEnvelopePointTime(sourceTime, in: clip),
               decibels.isFinite else { return }
         var points = ClipGainEnvelope.normalized(clip.gainPoints ?? [])
         guard let index = points.firstIndex(where: { $0.id == pointID }),
@@ -2186,7 +2208,7 @@ final class SessionModel: ObservableObject {
         setClipGainPoints(points.filter { $0.id != pointID }, on: clipID, label: "移除音量控制點")
     }
 
-    private func gainPointTime(_ sourceTime: Double, in clip: TimelineClip) -> Double? {
+    private func boundedEnvelopePointTime(_ sourceTime: Double, in clip: TimelineClip) -> Double? {
         guard sourceTime.isFinite, clip.start.isFinite, clip.end.isFinite, clip.end > clip.start else { return nil }
         return min(clip.end, max(clip.start, sourceTime))
     }
@@ -2200,6 +2222,62 @@ final class SessionModel: ObservableObject {
               session.tracks[lane].clips[index].gainPoints != stored else { return }
         let resumeTime = playing && !previewingSource ? player?.currentTime : nil
         change(label: label) { $0.tracks[lane].clips[index].gainPoints = stored }
+        resumeTimeline(at: resumeTime)
+    }
+
+    func setClipPan(_ value: Double, on clipID: UUID) {
+        guard value.isFinite else { return }
+        editClipPan(clipID, label: "調整片段左右定位") { $0.pan = value }
+    }
+
+    @discardableResult
+    func addClipPanPoint(to clipID: UUID, at sourceTime: Double, pan: Double) -> UUID? {
+        guard busy == nil, let clip = timelineClip(clipID),
+              let time = boundedEnvelopePointTime(sourceTime, in: clip), pan.isFinite else { return nil }
+        var points = ClipPanEnvelope.normalized(clip.panPoints ?? [])
+        let point: ClipPanPoint
+        if let index = points.firstIndex(where: { $0.time == time }) {
+            point = ClipPanPoint(id: points[index].id, time: time, pan: pan)
+            points[index] = point
+        } else {
+            point = ClipPanPoint(time: time, pan: pan)
+            points.append(point)
+        }
+        setClipPanPoints(points, on: clipID, label: "新增左右定位點")
+        return point.id
+    }
+
+    func moveClipPanPoint(_ pointID: UUID, in clipID: UUID, to sourceTime: Double, pan: Double) {
+        guard busy == nil, let clip = timelineClip(clipID),
+              let time = boundedEnvelopePointTime(sourceTime, in: clip), pan.isFinite else { return }
+        var points = ClipPanEnvelope.normalized(clip.panPoints ?? [])
+        guard let index = points.firstIndex(where: { $0.id == pointID }),
+              !points.contains(where: { $0.id != pointID && $0.time == time }) else { return }
+        points[index] = ClipPanPoint(id: pointID, time: time, pan: pan)
+        setClipPanPoints(points, on: clipID, label: "調整左右定位點")
+    }
+
+    func removeClipPanPoint(_ pointID: UUID, from clipID: UUID) {
+        guard busy == nil, let clip = timelineClip(clipID), let points = clip.panPoints,
+              points.contains(where: { $0.id == pointID }) else { return }
+        setClipPanPoints(points.filter { $0.id != pointID }, on: clipID, label: "移除左右定位點")
+    }
+
+    private func setClipPanPoints(_ points: [ClipPanPoint], on clipID: UUID, label: String) {
+        let normalized = ClipPanEnvelope.normalized(points)
+        editClipPan(clipID, label: label) { $0.panPoints = normalized.isEmpty ? nil : normalized }
+    }
+
+    private func editClipPan(_ clipID: UUID, label: String, _ edit: (inout TimelineClip) -> Void) {
+        guard busy == nil,
+              let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clipID }) }),
+              let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clipID }) else { return }
+        let before = session.tracks[lane].clips[index]
+        var updated = before
+        edit(&updated)
+        guard updated != before else { return }
+        let resumeTime = playing && !previewingSource ? player?.currentTime : nil
+        change(label: label) { $0.tracks[lane].clips[index] = updated }
         resumeTimeline(at: resumeTime)
     }
 
@@ -2972,7 +3050,8 @@ final class SessionModel: ObservableObject {
                                           timelineFades: timelineFades[clip.id] ?? [],
                                           outEffect: clipOutEffect(clip, for: part, cutoff: clip.finish),
                                           trackID: track.id, djMixer: track.djMixer,
-                                          gainPoints: clip.gainPoints ?? []))
+                                          gainPoints: clip.gainPoints ?? [],
+                                          pan: clip.pan, panPoints: clip.panPoints ?? []))
                 }
             }
         }
@@ -2994,7 +3073,9 @@ final class SessionModel: ObservableObject {
               left.stemSelection == right.stemSelection else { return true }
         let outgoingGain = left.gainDB + ClipGainEnvelope(left.gainPoints ?? []).decibels(at: left.end)
         let incomingGain = right.gainDB + ClipGainEnvelope(right.gainPoints ?? []).decibels(at: right.start)
-        return abs(outgoingGain - incomingGain) > 0.000_001
+        let outgoingPan = ClipPanEnvelope(left.panPoints ?? [], basePan: left.pan).pan(at: left.end)
+        let incomingPan = ClipPanEnvelope(right.panPoints ?? [], basePan: right.pan).pan(at: right.start)
+        return abs(outgoingGain - incomingGain) > 0.000_001 || abs(outgoingPan - incomingPan) > 0.000_001
     }
 
     private func clipAudioParts(_ clip: TimelineClip, original: SongAudio) throws -> [ClipAudioPart] {
@@ -3276,7 +3357,7 @@ final class SessionModel: ObservableObject {
     func previewClip(_ id: UUID) {
         guard busy == nil, let clip = timelineClip(id), let song = audio[clip.source] else { return }
         if !clip.muted && clip.stemSelection == nil && !clip.hasAudibleOutEffect && clip.gainDB == 0
-            && (clip.gainPoints ?? []).isEmpty {
+            && (clip.gainPoints ?? []).isEmpty && clip.pan == 0 && (clip.panPoints ?? []).isEmpty {
             let render = RenderClip(start: clip.start, end: clip.end, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
                                     crossfade: 0, rate: clip.rate, preservePitch: clip.preservePitch)
             previewAudio(render, from: song)
@@ -3301,7 +3382,7 @@ final class SessionModel: ObservableObject {
                                     rate: clip.rate, preservePitch: clip.preservePitch)
             return MixClip(audio: part.audio, clip: render, position: 0, gain: Float(clip.gainLinear),
                            outEffect: clipOutEffect(clip, for: part, cutoff: clip.duration),
-                           gainPoints: clip.gainPoints ?? [])
+                           gainPoints: clip.gainPoints ?? [], pan: clip.pan, panPoints: clip.panPoints ?? [])
         }
         let audibleEnd = inputs.map { ($0.clip.end - $0.clip.start) / $0.clip.rate }.max() ?? 0
         if audibleEnd < clip.duration - 0.000_001 {

@@ -176,6 +176,94 @@ struct ClipGainEnvelope: Sendable {
     }
 }
 
+struct ClipPanPoint: Identifiable, Codable, Equatable, Sendable {
+    var id = UUID()
+    var time: Double
+    var pan: Double
+}
+
+struct ClipPanEnvelope: Sendable {
+    static let panRange = -1.0...1.0
+    let points: [ClipPanPoint]
+    private let basePan: Double
+
+    init(_ points: [ClipPanPoint], basePan: Double = 0) {
+        self.points = Self.normalized(points)
+        self.basePan = Self.clampedPan(basePan)
+    }
+
+    static func clampedPan(_ pan: Double) -> Double {
+        guard pan.isFinite else { return 0 }
+        return min(panRange.upperBound, max(panRange.lowerBound, pan))
+    }
+
+    static func normalized(_ points: [ClipPanPoint]) -> [ClipPanPoint] {
+        var ids: Set<UUID> = []
+        var times: Set<Double> = []
+        var result: [ClipPanPoint] = []
+        for var point in points.reversed() {
+            guard point.time.isFinite, point.time >= 0, point.pan.isFinite,
+                  !ids.contains(point.id), !times.contains(point.time) else { continue }
+            ids.insert(point.id)
+            times.insert(point.time)
+            point.pan = clampedPan(point.pan)
+            result.append(point)
+        }
+        return result.sorted { $0.time < $1.time }
+    }
+
+    func pan(at sourceTime: Double) -> Double {
+        guard sourceTime.isFinite, !points.isEmpty else { return basePan }
+        return pan(at: sourceTime, next: upperBound(for: sourceTime))
+    }
+
+    fileprivate var isCentered: Bool {
+        points.isEmpty ? basePan == 0 : points.allSatisfy { $0.pan == 0 }
+    }
+
+    fileprivate func applyBalance(to input: UnsafePointer<UnsafeMutablePointer<Float>>,
+                                  start: Double, step: Double, count: Int) {
+        let left = input[0]
+        let right = input[1]
+        if points.count <= 1 {
+            // Stereo balance keeps the louder side at unity and never folds one side into the other.
+            let pan = points.first?.pan ?? basePan
+            let side = pan > 0 ? left : right
+            let gain = Float(1 - abs(pan))
+            for frame in 0..<count { side[frame] *= gain }
+            return
+        }
+
+        var next = upperBound(for: start)
+        for frame in 0..<count {
+            let time = start + Double(frame) * step
+            while next < points.count, time >= points[next].time { next += 1 }
+            let pan = pan(at: time, next: next)
+            if pan > 0 { left[frame] *= Float(1 - pan) }
+            if pan < 0 { right[frame] *= Float(1 + pan) }
+        }
+    }
+
+    private func upperBound(for time: Double) -> Int {
+        var low = 0
+        var high = points.count
+        while low < high {
+            let middle = (low + high) / 2
+            if points[middle].time <= time { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    private func pan(at time: Double, next: Int) -> Double {
+        if next == 0 { return points[0].pan }
+        if next == points.count { return points[next - 1].pan }
+        let lower = points[next - 1]
+        let upper = points[next]
+        let fraction = (time - lower.time) / (upper.time - lower.time)
+        return lower.pan + (upper.pan - lower.pan) * fraction
+    }
+}
+
 struct MixClip: Sendable {
     let audio: SongAudio
     let clip: RenderClip
@@ -187,11 +275,13 @@ struct MixClip: Sendable {
     let preserveHeadroom: Bool
     let djMixer: TrackDJMixer
     let gainPoints: [ClipGainPoint]
+    let pan: Double
+    let panPoints: [ClipPanPoint]
 
     init(audio: SongAudio, clip: RenderClip, position: Double, gain: Float,
          timelineFades: [TimelineFade] = [], outEffect: ClipOutEffect? = nil, trackID: UUID? = nil,
          preserveHeadroom: Bool = false, djMixer: TrackDJMixer = TrackDJMixer(),
-         gainPoints: [ClipGainPoint] = []) {
+         gainPoints: [ClipGainPoint] = [], pan: Double = 0, panPoints: [ClipPanPoint] = []) {
         self.audio = audio
         self.clip = clip
         self.position = position
@@ -202,6 +292,8 @@ struct MixClip: Sendable {
         self.preserveHeadroom = preserveHeadroom
         self.djMixer = djMixer.normalized
         self.gainPoints = gainPoints
+        self.pan = pan
+        self.panPoints = panPoints
     }
 }
 
@@ -849,6 +941,7 @@ enum AudioIO {
         let plan: MixFrames
         private let reader: ClipReader
         private let gainEnvelope: ClipGainEnvelope?
+        private let panEnvelope: ClipPanEnvelope?
         private var envelopeBuffer: [Float] = []
         private var rendered = 0
         private var outVoice: OutVoice?
@@ -859,6 +952,8 @@ enum AudioIO {
                                          preserveHeadroom: plan.item.preserveHeadroom)
             let envelope = ClipGainEnvelope(plan.item.gainPoints)
             self.gainEnvelope = envelope.points.contains(where: { $0.decibels != 0 }) ? envelope : nil
+            let balance = ClipPanEnvelope(plan.item.panPoints, basePan: plan.item.pan)
+            self.panEnvelope = balance.isCentered ? nil : balance
             if gainEnvelope != nil {
                 envelopeBuffer = [Float](repeating: 1, count: Int(blockCapacity))
             }
@@ -891,10 +986,11 @@ enum AudioIO {
         private func accumulateDry(_ input: UnsafePointer<UnsafeMutablePointer<Float>>,
                                    into destination: UnsafePointer<UnsafeMutablePointer<Float>>,
                                    offset: Int, count: Int) {
-            if let gainEnvelope {
+            if gainEnvelope != nil || panEnvelope != nil {
                 let step = plan.source.rate / mixRate
                 let start = plan.item.clip.start + Double(rendered) * step
-                gainEnvelope.fillLinearGains(into: &envelopeBuffer, start: start, step: step, count: count)
+                gainEnvelope?.fillLinearGains(into: &envelopeBuffer, start: start, step: step, count: count)
+                panEnvelope?.applyBalance(to: input, start: start, step: step, count: count)
             }
             let first = plan.position + rendered
             if let out = plan.outEffect, out.preset == .vinylBrake {

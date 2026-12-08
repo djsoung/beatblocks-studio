@@ -111,7 +111,7 @@ private struct Editor: View {
     @AppStorage("beatblocks.showDJTrackControls") private var showDJTrackControls = false
     @AppStorage("beatblocks.djTrackPanelWidth") private var djTrackPanelWidth = 216.0
     @AppStorage("beatblocks.showClipGainLine") private var showClipGainLine = false
-    @AppStorage("beatblocks.showChannelLines") private var showChannelLines = true
+    @AppStorage("beatblocks.showClipPanLine") private var showClipPanLine = false
     @State private var beats = 8
     @State private var selectedEightCounts: Set<Int> = []
     @State private var selectedHalfEightCount = false
@@ -508,11 +508,13 @@ private struct Editor: View {
                 .buttonStyle(EditorButton(primary: showClipGainLine))
                 .accessibilityAddTraits(showClipGainLine ? .isSelected : [])
                 .help("\(AppText.label(showClipGainLine && tool == .pointer ? "隱藏音量線" : "顯示並編輯音量線"))  [E]")
-            Button("左右聲道線", systemImage: "waveform.path") { showChannelLines.toggle() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(EditorButton(primary: showChannelLines))
-                .accessibilityAddTraits(showChannelLines ? .isSelected : [])
-                .help("顯示或隱藏波形的左右聲道線")
+            Button(action: togglePanLineEditing) {
+                Text(verbatim: "LR").monospacedDigit()
+            }
+            .buttonStyle(EditorButton(primary: showClipPanLine))
+            .accessibilityLabel("左右聲道平衡線")
+            .accessibilityAddTraits(showClipPanLine ? .isSelected : [])
+            .help(showClipPanLine && tool == .pointer ? "隱藏左右聲道平衡線" : "顯示並編輯左右聲道平衡")
             Spacer(minLength: 0)
             Toggle("疑似跑拍警告", isOn: $timingAlertsEnabled)
                 .toggleStyle(.checkbox)
@@ -530,6 +532,15 @@ private struct Editor: View {
         } else {
             tool = .pointer
             showClipGainLine = true
+        }
+    }
+
+    private func togglePanLineEditing() {
+        if showClipPanLine && tool == .pointer {
+            showClipPanLine = false
+        } else {
+            tool = .pointer
+            showClipPanLine = true
         }
     }
 
@@ -1534,6 +1545,7 @@ private struct Editor: View {
         }
         .overlay(alignment: .topLeading) { firstBeatMarker(for: clip, slice: slice) }
         .overlay(alignment: .topLeading) { clipGainLine(clip, slice: slice) }
+        .overlay(alignment: .topLeading) { clipPanLine(clip, slice: slice) }
         .clipped()
         .accessibilityLabel("放置預覽，\(clip.title)從\(formatTime(clip.position, precise: true))開始")
     }
@@ -1586,6 +1598,18 @@ private struct Editor: View {
                                displayedSourceRange: slice.sourceTime(in: clip, at: 0)...slice.sourceTime(in: clip, at: slice.width),
                                size: CGSize(width: slice.width, height: laneHeight - 12),
                                editing: editing)
+        }
+    }
+
+    @ViewBuilder
+    private func clipPanLine(_ clip: TimelineClip, slice: TimelineDrawingSlice,
+                             editing: ClipPanAutomation.Editing? = nil) -> some View {
+        if showClipPanLine, clip.end > clip.start {
+            ClipPanAutomation(clip: clip,
+                              sourceRange: slice.sourceTime(in: clip, at: 0)...slice.sourceTime(in: clip, at: slice.width),
+                              size: CGSize(width: slice.width, height: laneHeight - 12),
+                              gainLineVisible: showClipGainLine,
+                              editing: editing)
         }
     }
 
@@ -1651,6 +1675,16 @@ private struct Editor: View {
                 add: { time, decibels in model.addClipGainPoint(to: clip.id, at: time, decibels: decibels) },
                 move: { id, time, decibels in model.moveClipGainPoint(id, in: clip.id, to: time, decibels: decibels) },
                 remove: { id in model.removeClipGainPoint(id, from: clip.id) }
+            ) : nil)
+        }
+        .overlay(alignment: .topLeading) {
+            let editing = tool == .pointer && model.busy == nil && dragPreview == nil && edgePreview == nil
+            clipPanLine(visible, slice: slice, editing: editing ? .init(
+                select: { selectBlock(clip, in: track) },
+                setBalance: { value in model.setClipPan(value, on: clip.id) },
+                add: { time, pan in model.addClipPanPoint(to: clip.id, at: time, pan: pan) },
+                move: { id, time, pan in model.moveClipPanPoint(id, in: clip.id, to: time, pan: pan) },
+                remove: { id in model.removeClipPanPoint(id, from: clip.id) }
             ) : nil)
         }
         .overlay(alignment: .topLeading) {
