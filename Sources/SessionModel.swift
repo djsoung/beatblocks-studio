@@ -25,6 +25,15 @@ extension SessionMediaStorage {
     }
 }
 
+private extension ClipContinuousSettings {
+    var forPlayback: Self {
+        var settings = normalized
+        // Lite renders the original mix while the project keeps any PRO Stem routing.
+        if !BuildEdition.isPro { settings.route = nil }
+        return settings
+    }
+}
+
 struct SourceAuditionSettings: Equatable, Sendable {
     var mixer = TrackDJMixer()
     var rate = 1.0
@@ -34,9 +43,7 @@ struct SourceAuditionSettings: Equatable, Sendable {
     var insertEffect: TrackEffect?
     var mastering = MasteringSettings()
 
-    var activeContinuousFX: ClipContinuousSettings {
-        BuildEdition.isPro ? continuousFX.normalized : ClipContinuousSettings()
-    }
+    var activeContinuousFX: ClipContinuousSettings { continuousFX.forPlayback }
 
     var activeInsertEffect: TrackEffect? { BuildEdition.isPro ? insertEffect : nil }
 
@@ -168,9 +175,11 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     var isOutEffectEnabled: Bool { outPreset != nil && outEffectEnabled != false }
     var hasAudibleOutEffect: Bool { !muted && hasRoutedOutEffect }
     var continuousFXSettings: ClipContinuousSettings { continuousFX?.normalized ?? ClipContinuousSettings() }
+    fileprivate var activeContinuousFX: ClipContinuousSettings {
+        (continuousFX ?? ClipContinuousSettings()).forPlayback
+    }
     var hasAudibleContinuousEffect: Bool {
-        guard BuildEdition.isPro else { return false }
-        let settings = continuousFXSettings
+        let settings = activeContinuousFX
         return !muted && settings.audible && !audibleStemParts.isEmpty
             && (settings.route.map { !$0.isDisjoint(with: audibleStemParts) } ?? true)
     }
@@ -181,9 +190,10 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
         return outEffectRoute.map { !$0.isDisjoint(with: audible) } ?? true
     }
     var requiredStemParts: Set<StemPart> {
+        guard BuildEdition.isPro else { return [] }
         let audible = audibleStemParts
         let needsRoutedEffect = (outEffectRoute != nil && hasRoutedOutEffect)
-            || (continuousFXSettings.route != nil && hasAudibleContinuousEffect)
+            || (activeContinuousFX.route != nil && hasAudibleContinuousEffect)
         return audible.count < StemPart.allCases.count || needsRoutedEffect ? audible : []
     }
 
@@ -2772,15 +2782,16 @@ final class SessionModel: ObservableObject {
               let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clipID }) }),
               let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clipID }) else { return }
         let before = session.tracks[lane].clips[index]
-        let updated = settings.normalized
-        guard before.continuousFXSettings != updated else { return }
+        var updated = settings.normalized
+        if !BuildEdition.isPro { updated.route = before.continuousFX?.route }
+        guard before.continuousFXSettings != updated.normalized else { return }
         let source = media(before.source)
         var after = before.inheritingStems(from: source)
         let wasAudible = after.hasAudibleContinuousEffect
         after.continuousFX = updated
-        if after.hasAudibleContinuousEffect, updated.route != nil,
+        if BuildEdition.isPro, after.hasAudibleContinuousEffect, updated.route != nil,
            !availableStems(after.requiredStemParts, for: after.source) {
-            prepareStemAssets(forSource: after.source, recordPreparation: false) { [weak self] in
+            prepareStemAssets(forSource: after.source, recordPreparation: false) { [weak self, updated] in
                 self?.setClipContinuousFX(updated, on: clipID)
             }
             return
@@ -2968,7 +2979,7 @@ final class SessionModel: ObservableObject {
 
     private func clipContinuousEffect(_ clip: TimelineClip, for part: ClipAudioPart) -> ClipContinuousEffect? {
         guard clip.hasAudibleContinuousEffect else { return nil }
-        let settings = clip.continuousFXSettings
+        let settings = clip.activeContinuousFX
         if let route = settings.route {
             guard let stem = part.stem, route.contains(stem) else { return nil }
         }

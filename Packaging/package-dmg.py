@@ -32,8 +32,8 @@ def main():
     version = info["CFBundleShortVersionString"]
     is_lite = product.endswith(" Lite")
     if is_lite:
-        bundled_zh = "單曲及多軌剪輯、拍格、EQ 和 MP3 匯出工具都在 App 裡，拖曳安裝後即可使用。"
-        bundled_en = "Waveform and multitrack editing, beat grids, EQ, and MP3 export are included."
+        bundled_zh = "單曲及多軌剪輯、拍格、持續效果、EQ 和 MP3 匯出工具都在 App 裡，拖曳安裝後即可使用。"
+        bundled_en = "Waveform and multitrack editing, beat grids, continuous effects, EQ, and MP3 export are included."
         plugins_zh = plugins_en = ""
     else:
         bundled_zh = "目前版別的內建功能、離線 Stem 分離與模型、內附效果器、VST3 執行元件和 MP3 匯出工具都在 App 裡，拖曳安裝後即可使用。"

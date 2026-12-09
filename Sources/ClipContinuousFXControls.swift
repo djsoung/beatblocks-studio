@@ -15,8 +15,10 @@ struct ClipContinuousFXControls: View {
                     presetAndToggle
                     beatControl
                     amounts
-                    Divider()
-                    routing
+                    if BuildEdition.isPro {
+                        Divider()
+                        routing
+                    }
                 }
             case .strip:
                 HStack(spacing: 10) {
@@ -27,8 +29,10 @@ struct ClipContinuousFXControls: View {
                     .frame(width: 204)
                     Divider().frame(height: 45)
                     amounts.frame(width: 167)
-                    Divider().frame(height: 45)
-                    routing.frame(width: 216)
+                    if BuildEdition.isPro {
+                        Divider().frame(height: 45)
+                        routing.frame(width: 216)
+                    }
                 }
                 .frame(height: 57)
             }

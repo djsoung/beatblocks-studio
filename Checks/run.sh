@@ -19,7 +19,13 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-/usr/bin/swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 -parse-as-library \
+compiler_args=(-swift-version 5 -O -target arm64-apple-macosx14.0 -parse-as-library)
+case "${1:-}" in
+    --lite-continuous-fx) compiler_args+=(-D BEATBLOCKS_LITE) ;;
+    --store-lite-continuous-fx) compiler_args+=(-D BEATBLOCKS_LITE -D BEATBLOCKS_MAC_APP_STORE) ;;
+esac
+
+/usr/bin/swiftc "${compiler_args[@]}" \
     "$root/Sources/AudioIO.swift" "$root/Sources/AudioOutputPicker.swift" "$root/Sources/SongAnalyzer.swift" \
     "$root/Sources/BuildEdition.swift" \
     "$root/Sources/AuditionSessionImport.swift" \
@@ -29,6 +35,6 @@ PLIST
     "$root/Sources/SessionExport.swift" "$root/Sources/TrackEffect.swift" "$root/Sources/TargetLengthEdit.swift" \
     "$root/Sources/FirstUseGuideState.swift" "$root/Sources/AppText.swift" "$root/Sources/SeratoLibrary.swift" "$root/Sources/TimelineZoom.swift" \
     "$root/Checks/EngineSmoke.swift" "$root/Checks/ArrangementSmoke.swift" "$root/Checks/SeratoSmoke.swift" \
-    "$root/Checks/TimelineGridSmoke.swift" "$root/Checks/AuditionSessionSmoke.swift" \
+    "$root/Checks/TimelineGridSmoke.swift" "$root/Checks/AuditionSessionSmoke.swift" "$root/Checks/LiteContinuousFXSmoke.swift" \
     -o "$bundle/Contents/MacOS/BeatBlocksChecks"
 TMPDIR="$check/tmp" "$bundle/Contents/MacOS/BeatBlocksChecks" "$@"

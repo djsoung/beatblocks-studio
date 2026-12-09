@@ -129,10 +129,12 @@
         <h2 class="pro-only">Stem、EQ 與外掛</h2>
         <h2 class="lite-only">混音器與 EQ</h2>
         <p class="pro-only">在「單曲」按 Stem，選要保留的聲部後按「套用整首」，可在同一排「還原原音」。多軌可選取方塊，從右側「讀取 Stem」分離該片段。兩種方式都可在本機處理人聲、旋律、Bass 和鼓。內附 Quality 模型限非商業使用。<a href="https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer">模型授權</a></p>
-        <p class="lite-only">「單曲」預設展開拍格校正和 DJ。點上方按鈕即可收合。</p>
+        <p class="lite-only">「單曲」預設展開拍格校正、持續效果和 DJ。點上方按鈕即可收合。</p>
         <p>每軌可靜音、Solo、看音量表。切到 DJ 控制可調高、中、低頻 EQ、濾波和音量，並可重置 EQ。拖曳 DJ 面板右緣可調寬度，旋鈕跟著縮放。同軌有多首歌時，點方塊會顯示該方塊的 BPM。波形基準線可在齒輪切換。</p>
         <p>多軌工具列的 <strong>LR</strong> 會顯示方塊的藍色聲道平衡線。拖動未加點的線可調整整個方塊。點一下可加平衡點，再往上拖偏左、往下拖偏右。可用右鍵移除平衡點。試聽與匯出都會套用聲道平衡。</p>
-        <p class="pro-only">單曲和多軌的「持續效果」可以選擇效果路由。亮起的聲部會套用效果，其餘聲部保留乾聲。強度和乾／濕可獨立調整。回聲、Tremolo 和 Gate 可以依 BPM 選 1、1/2、1/4、1/8 拍，也可與片尾效果同時使用。</p>
+        <p>在「單曲」上方或多軌選取方塊後的右側開啟「持續效果」。可分別調整強度和乾／濕。回聲、Tremolo 和 Gate 可依 BPM 選 1、1/2、1/4、1/8 拍。多軌試聽和匯出都會套用方塊的持續效果。</p>
+        <p class="lite-only">持續效果套用於整首歌曲或整個方塊。</p>
+        <p class="pro-only">持續效果可與片尾效果同時使用。可用效果路由選擇要套用效果的 Stem 聲部，其餘聲部保留乾聲。</p>
         <p class="pro-only">「片尾效果」可選 Echo Out、Reverb Out 和 Vinyl Brake，預設關閉。拍數、乾／濕比例與四個聲部的路由直接顯示在右側。</p>
         <p class="pro-only">音軌 FX 裡有內建 mda VST3，另支援系統 Audio Unit 與已安裝的相容 VST3。Ozone、RX 等商用外掛需在該 Mac 安裝及授權。</p>
       </section>
@@ -167,7 +169,7 @@
       </section>
       <section id="session">
         <h2>儲存與匯出</h2>
-        <p class="lite-only">Lite 可開啟 PRO 的專案。若要使用其中的 Stem、外掛、編曲、持續效果、片尾效果或調音設定，請在 PRO 開啟。</p>
+        <p class="lite-only">Lite 可開啟 PRO 的專案。若要使用其中的 Stem、效果路由、外掛、編曲、片尾效果或調音設定，請在 PRO 開啟。</p>
         <p>第一次儲存或另存時，可選將音檔複製到專案的 <strong>Conformed Files</strong>，或保留音檔原位。預設選項可從設定調整。要把專案帶到另一台 Mac，可以選複製音檔並一起移動整個同名專案資料夾。</p>
         <p>有尚未儲存的變更時，預設每 5 分鐘寫入自動備份，保留最近 10 份。可在設定調整間隔、份數和資料夾，備份會存入 <strong>Backup</strong>。要還原時，從左側「檔案」選「開啟自動備份…」。未儲存的變更會在關閉視窗或離開 App 前提示。</p>
         <p>設定的「聲音輸出裝置」可指定 BeatBlocks 的播放裝置，也可跟隨系統預設。</p>

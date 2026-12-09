@@ -3667,6 +3667,10 @@ struct EngineSmoke {
             .appendingPathComponent("BeatBlocks-Checks-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        if !BuildEdition.isPro {
+            try await checkLiteContinuousFX(in: directory)
+            return
+        }
         let audio = syntheticTrack()
         try verifyAnalysis(audio, name: "Synthetic stereo")
         print("Checking audio beat diagnostics")

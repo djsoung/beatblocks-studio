@@ -2,7 +2,7 @@
 
 BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌編輯器。它在本機讀取音檔，估算拍速與樂段，再讓你把片段拖到時間軸上編排。
 
-Lite 提供單曲、多軌剪輯、混音器、EQ 與 Audition 專案匯入。PRO 另有 Stem 分軌、外掛、編曲、持續效果、片尾效果、調音及 Serato 歌單。
+Lite 提供單曲、多軌剪輯、混音器、EQ、持續效果與 Audition 專案匯入。PRO 另有 Stem 分軌與效果路由、外掛、編曲、片尾效果、調音及 Serato 歌單。
 
 DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使用說明」開啟。App 選單可手動檢查更新，齒輪可設定自動檢查。多軌的各組右側功能可收合，並可從「視窗 → 右側內容」勾選。
 
@@ -12,8 +12,8 @@ DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使
 
 | 平台 | PRO | Lite |
 | --- | --- | --- |
-| macOS 1.0.0（Apple Silicon，macOS 14 以上） | [PRO DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0) | [Lite DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0-lite) |
-| Windows 0.1.1 預覽（x64／ARM64） | [PRO Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12) | [Lite Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12-lite) |
+| macOS（Apple Silicon，macOS 14 以上） | [PRO 1.0.5 DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.5) | [Lite 1.0.6 DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.6-lite) |
+| Windows 11（x64／ARM64） | [PRO 0.1.2 安裝檔](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.2#windows012) | [Lite 0.1.3 安裝檔](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.2-lite#windows013) |
 
 打開 DMG，將 App 拖入「應用程式」。Mac 版以本機簽署，尚未取得 Apple 公證。核對下載來源後，請開啟 DMG 內的「首次開啟助手」查看步驟。另可參考 [Apple 支援](https://support.apple.com/zh-tw/102445)。PRO 內附的 Stem 模型採 CC BY-NC-SA 4.0 授權，限非商業使用。
 
@@ -100,7 +100,7 @@ Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工�
 
 「同曲鎖拍」預設開啟，「自動接續」預設關閉。選取兩個方塊後可從右鍵或右側套用「交錯淡出淡入」。兩段剛好貼齊時可借用裁切點外的原音；兩段之間有空拍時可用「邊緣淡化」保留間隔。每軌左側有音量、靜音、Solo 及立體聲峰值，下方顯示主輸出峰值。
 
-「調音」分頁可選單曲調音或總輸出調音。單曲可挑選歌曲，試聽 EQ、寬度、壓縮和峰值限制的前後差異。總輸出處理多軌混音後的 Main Out，提供頻譜、立體聲相位圖、Peak 和 RMS，並可自動分析。匯出混音時會使用 Session 內的總輸出設定。混音器每軌可調 BPM、EQ、濾波、FX 與音量，也可調 Main Out 總音量。片段右側提供 16 種內建持續效果及片尾效果。
+「調音」分頁可選單曲調音或總輸出調音。單曲可挑選歌曲，試聽 EQ、寬度、壓縮和峰值限制的前後差異。總輸出處理多軌混音後的 Main Out，提供頻譜、立體聲相位圖、Peak 和 RMS，並可自動分析。匯出混音時會使用 Session 內的總輸出設定。混音器每軌可調 BPM、EQ、濾波、FX 與音量，也可調 Main Out 總音量。Mac 的 PRO 和 Lite 都能在「單曲」上方或選取方塊後的右側開啟 16 種內建持續效果。Lite 的持續效果套用於整首或整個方塊。
 
 多選方塊後可從右鍵群組。群組可以跨音軌，之後拖其中一個方塊會移動整組並保留間距。音軌右鍵也可選取此軌方塊、靜音／Solo、新增、排序及重新命名音軌。
 
