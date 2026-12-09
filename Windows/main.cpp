@@ -35,7 +35,7 @@ constexpr COLORREF mutedColor = RGB(155, 172, 185);
 constexpr COLORREF lime = RGB(185, 239, 124);
 constexpr int toolbarHeight = 55, footerHeight = 39, sidebarWidth = 200, inspectorWidth = 205;
 constexpr auto productName = isWindowsPro ? L"BeatBlocks Studio PRO" : L"BeatBlocks Studio Lite";
-constexpr auto appVersion = isWindowsPro ? L"Windows 預覽版 0.1.2" : L"Windows 0.1.3";
+constexpr auto appVersion = isWindowsPro ? L"Windows 預覽版 0.1.2" : L"Windows 0.1.4";
 
 enum Command { New = 100, Open, Import, Save, SaveAs, Export, Quit, Undo, Redo, Remove, Copy, Paste,
                Pointer, Razor, Magnet, BeatGrid, Play, Stop, ZoomIn, ZoomOut, Fit, AddTrack, Apply,
@@ -259,9 +259,9 @@ struct App {
             options.emplace_back(VSTPanel, L"VST3");
             options.emplace_back(RestoreStem, L"還原原音");
             options.emplace_back(MainOut, L"Main Out 調音");
-            options.emplace_back(ClipFXPanel, L"片段效果");
             options.emplace_back(MainOutBypass, L"啟用調音");
         }
+        options.emplace_back(ClipFXPanel, isWindowsPro ? L"片段效果" : L"持續效果");
         for (const auto& pair : options) {
             auto control = CreateWindowExW(0, L"BUTTON", pair.second, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(pair.first)), GetModuleHandleW(nullptr), nullptr);
@@ -296,16 +296,21 @@ struct App {
             const wchar_t* parts[] = {L"鼓聲", L"Bass", L"旋律", L"人聲"};
             for (size_t i = 0; i < routeFields.size(); ++i)
                 routeFields[i] = widget(L"BUTTON", parts[i % 4], BS_AUTOCHECKBOX);
-            effectEnabled = widget(L"BUTTON", L"啟用持續效果", BS_AUTOCHECKBOX);
-            for (auto& menu : effectMenus) menu = widget(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL);
-            const wchar_t* options[] = {L"Echo", L"Ping-Pong", L"Tape Echo", L"Reverb", L"Room", L"Plate",
-                L"低通", L"高通", L"帶通", L"Chorus", L"Flanger", L"Phaser", L"Tremolo", L"Gate", L"Bit Crusher", L"Overdrive"};
-            for (const auto name : options)
-                SendMessageW(effectMenus[0], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+            effectMenus[1] = widget(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL);
+            effectMenus[3] = widget(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL);
             for (const auto name : {L"關閉片尾效果", L"Echo Out", L"Reverb Out", L"Vinyl Brake"})
                 SendMessageW(effectMenus[1], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
-            for (const auto name : {L"1 拍", L"1/2 拍", L"1/4 拍", L"1/8 拍"})
-                for (size_t i : {2u, 3u}) SendMessageW(effectMenus[i], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        }
+        effectEnabled = widget(L"BUTTON", L"啟用持續效果", BS_AUTOCHECKBOX);
+        effectMenus[0] = widget(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL);
+        effectMenus[2] = widget(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL);
+        const wchar_t* effectNames[] = {L"Echo", L"Ping-Pong", L"Tape Echo", L"Reverb", L"Room", L"Plate",
+            L"低通", L"高通", L"帶通", L"Chorus", L"Flanger", L"Phaser", L"Tremolo", L"Gate", L"Bit Crusher", L"Overdrive"};
+        for (const auto name : effectNames)
+            SendMessageW(effectMenus[0], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        for (const auto name : {L"1 拍", L"1/2 拍", L"1/4 拍", L"1/8 拍"}) {
+            SendMessageW(effectMenus[2], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+            if constexpr (isWindowsPro) SendMessageW(effectMenus[3], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
         }
         DragAcceptFiles(window, TRUE);
         SetTimer(window, 1, 16, nullptr);
@@ -325,11 +330,13 @@ struct App {
                 (id == Export && area.right < 1120);
             if (inspector) {
                 if (id == StemPanel || id == VSTPanel || id == ClipFXPanel) {
-                    const int offset = id == StemPanel ? 0 : id == VSTPanel ? 52 : 104;
+                    const int offset = id == StemPanel || !isWindowsPro ? 0 : id == VSTPanel ? 52 : 104;
+                    const int panelWidth = isWindowsPro ? (id == ClipFXPanel ? 77 : 48) : 181;
                     MoveWindow(button.second, area.right - inspectorWidth + 12 + offset,
-                               toolbarHeight + 421, id == ClipFXPanel ? 77 : 48, 28, TRUE);
+                               toolbarHeight + 421, panelWidth, 28, TRUE);
                 } else {
-                    const int offset = id == MainOut ? 386 : id == Apply ? (audioPanel == ClipFXPanel ? 355 : 320) : 353;
+                    const int effectApply = isWindowsPro ? 355 : 181;
+                    const int offset = id == MainOut ? 386 : id == Apply ? (audioPanel == ClipFXPanel ? effectApply : 320) : 353;
                     MoveWindow(button.second, area.right - inspectorWidth + 12 + (id == Solo ? 89 : 0),
                         toolbarHeight + offset, id == Mute || id == Solo ? 80 : 181, 28, TRUE);
                 }
@@ -348,15 +355,15 @@ struct App {
             MoveWindow(controls[i], area.right - 97, toolbarHeight + offset, 85, 25, TRUE);
         }
         const int right = area.right - inspectorWidth + 12;
-        for (size_t i = 0; i < routeFields.size(); ++i) {
-            const int groupY = audioPanel == StemPanel ? 68 : i >= 4 ? 305 : 174;
-            MoveWindow(routeFields[i], right + static_cast<int>(i % 2) * 87,
-                       toolbarHeight + groupY + static_cast<int>((i % 4) / 2) * 23, 84, 23, TRUE);
-        }
+        MoveWindow(effectEnabled, right, toolbarHeight + 45, 175, 23, TRUE);
+        MoveWindow(effectMenus[0], right, toolbarHeight + 69, 98, 193, TRUE);
+        MoveWindow(effectMenus[2], right + 102, toolbarHeight + 69, 80, 120, TRUE);
         if constexpr (isWindowsPro) {
-            MoveWindow(effectEnabled, right, toolbarHeight + 45, 175, 23, TRUE);
-            MoveWindow(effectMenus[0], right, toolbarHeight + 69, 98, 193, TRUE);
-            MoveWindow(effectMenus[2], right + 102, toolbarHeight + 69, 80, 120, TRUE);
+            for (size_t i = 0; i < routeFields.size(); ++i) {
+                const int groupY = audioPanel == StemPanel ? 68 : i >= 4 ? 305 : 174;
+                MoveWindow(routeFields[i], right + static_cast<int>(i % 2) * 87,
+                           toolbarHeight + groupY + static_cast<int>((i % 4) / 2) * 23, 84, 23, TRUE);
+            }
             MoveWindow(effectMenus[1], right, toolbarHeight + 224, 110, 120, TRUE);
             MoveWindow(effectMenus[3], right + 114, toolbarHeight + 224, 68, 120, TRUE);
         }
@@ -368,12 +375,13 @@ struct App {
         const auto title = std::wstring(productName) + L"  •  " + appVersion + L"  •  " + caption() + (dirty ? L" *" : L"");
         SetWindowTextW(window, title.c_str());
         for (auto field : controls) ShowWindow(field, audioPanel ? SW_HIDE : SW_SHOWNA);
-        for (size_t i = 0; i < routeFields.size(); ++i)
-            ShowWindow(routeFields[i], audioPanel == ClipFXPanel || (audioPanel == StemPanel && i < 4) ? SW_SHOWNA : SW_HIDE);
         if constexpr (isWindowsPro) {
-            ShowWindow(effectEnabled, audioPanel == ClipFXPanel ? SW_SHOWNA : SW_HIDE);
-            for (auto menu : effectMenus) ShowWindow(menu, audioPanel == ClipFXPanel ? SW_SHOWNA : SW_HIDE);
+            for (size_t i = 0; i < routeFields.size(); ++i)
+                ShowWindow(routeFields[i], audioPanel == ClipFXPanel || (audioPanel == StemPanel && i < 4) ? SW_SHOWNA : SW_HIDE);
         }
+        const auto showEffects = audioPanel == ClipFXPanel ? SW_SHOWNA : SW_HIDE;
+        ShowWindow(effectEnabled, showEffects);
+        for (auto menu : effectMenus) if (menu) ShowWindow(menu, showEffects);
         if (audioPanel) {
             showAudioOptions();
             updateInspectorButtons();
@@ -575,14 +583,20 @@ struct App {
         const int right = area.right - inspectorWidth;
         label(buffer, {right + 12, toolbarHeight + 8, area.right - 12, toolbarHeight + 40},
               audioPanel == StemPanel ? (sourceMode || selection.empty() ? L"Stem · 整首歌曲" : L"Stem · 所選片段") :
-              audioPanel == ClipFXPanel ? L"持續效果與片尾效果" :
+              audioPanel == ClipFXPanel ? (isWindowsPro ? L"持續效果與片尾效果" : L"持續效果") :
               masteringPanel ? L"Main Out 調音" : sourceMode ? L"單曲拍格" : L"片段與混音", lime, true);
         if (audioPanel == ClipFXPanel) {
             label(buffer, {right + 12, toolbarHeight + 96, right + 108, toolbarHeight + 121}, L"強度 %", mutedColor);
             label(buffer, {right + 12, toolbarHeight + 124, right + 108, toolbarHeight + 149}, L"D/W %", mutedColor);
-            label(buffer, {right + 12, toolbarHeight + 151, area.right - 8, toolbarHeight + 173}, L"持續效果路由", mutedColor);
-            label(buffer, {right + 12, toolbarHeight + 256, right + 108, toolbarHeight + 281}, L"片尾 D/W %", mutedColor);
-            label(buffer, {right + 12, toolbarHeight + 283, area.right - 8, toolbarHeight + 305}, L"片尾效果路由", mutedColor);
+            if constexpr (isWindowsPro) {
+                label(buffer, {right + 12, toolbarHeight + 151, area.right - 8, toolbarHeight + 173}, L"持續效果路由", mutedColor);
+                label(buffer, {right + 12, toolbarHeight + 256, right + 108, toolbarHeight + 281}, L"片尾 D/W %", mutedColor);
+                label(buffer, {right + 12, toolbarHeight + 283, area.right - 8, toolbarHeight + 305}, L"片尾效果路由", mutedColor);
+            } else {
+                const wchar_t* scope = sourceMode ? L"套用至整首歌曲" : L"套用至所選片段";
+                if (!sourceMode && !selected()) scope = L"請先選取片段";
+                label(buffer, {right + 12, toolbarHeight + 151, area.right - 8, toolbarHeight + 173}, scope, mutedColor);
+            }
         } else if (masteringPanel) {
             label(buffer, {right + 12, toolbarHeight + 40, area.right - 12, toolbarHeight + 59},
                   L"作用於多軌播放與 WAV", mutedColor);
@@ -728,8 +742,8 @@ struct App {
                 const auto* song = session.source(songId);
                 const bool stemmed = isWindowsPro && song && has(*song, "wholeSongStemParts") &&
                     stemMask(song->at("wholeSongStemParts")) != allStemParts;
-                const bool sourceFX = isWindowsPro && song &&
-                    (has(*song, "windowsSourceVST") || has(*song, "windowsSourceFX"));
+                const bool sourceFX = song && (session.hasSourceClipEffects(*song) ||
+                    (isWindowsPro && has(*song, "windowsSourceVST")));
                 if (stemmed || sourceFX) {
                     if (mix) player.start(*mix, playhead);
                     else if (!pending.valid()) {
@@ -1116,8 +1130,9 @@ struct App {
     void showAudioOptions() {
         const auto* clip = sourceMode ? nullptr : selected();
         const auto* song = session.source(clip ? value(*clip, "source") : songId);
-        const auto editor = clip ? *clip : song && has(*song, "windowsSourceFX")
-            ? song->at("windowsSourceFX") : Json::object();
+        const Json empty = Json::object();
+        const auto& editor = clip ? *clip : song && has(*song, "windowsSourceFX")
+            ? song->at("windowsSourceFX") : empty;
         if (audioPanel == StemPanel) {
             const bool overridden = clip && has(*clip, "stemSelection");
             const auto mask = overridden ? stemMask(clip->at("stemSelection")) :
@@ -1125,28 +1140,27 @@ struct App {
             checkRoutes(0, mask);
             return;
         }
+        const auto& fx = has(editor, "continuousFX") ? editor.at("continuousFX") : empty;
+        const auto find = [](const auto& values, const std::string& name, int fallback) {
+            const auto item = std::find_if(values.begin(), values.end(), [&](const auto candidate) { return name == candidate; });
+            return item == values.end() ? fallback : static_cast<int>(std::distance(values.begin(), item));
+        };
+        const bool allowed = song && (isWindowsPro || sourceMode || clip);
+        SendMessageW(effectMenus[0], CB_SETCURSEL, find(clipfx::presets, value(fx, "preset"), 0), 0);
+        SendMessageW(effectMenus[2], CB_SETCURSEL, find(clipfx::divisions, value(fx, "division"), 1), 0);
+        SendMessageW(effectEnabled, BM_SETCHECK, flag(fx, "enabled") ? BST_CHECKED : BST_UNCHECKED, 0);
+        for (auto field : {effectEnabled, effectMenus[0], effectMenus[2]}) EnableWindow(field, allowed);
+        const std::array amounts{number(fx, "strength", .55), number(fx, "wet", .35), number(editor, "outEffectStrength", 1)};
+        for (size_t i = 0; i < (isWindowsPro ? 3u : 2u); ++i) {
+            SetWindowTextW(controls[i], formatted(100 * amounts[i], 0).c_str());
+            EnableWindow(controls[i], allowed);
+            ShowWindow(controls[i], SW_SHOWNA);
+        }
         if constexpr (isWindowsPro) {
-            const auto fx = has(editor, "continuousFX") ? editor.at("continuousFX") : Json::object();
-            const auto find = [](const auto& values, const std::string& name, int fallback) {
-                const auto item = std::find_if(values.begin(), values.end(), [&](const auto candidate) {
-                    return name == candidate;
-                });
-                return item == values.end() ? fallback : static_cast<int>(std::distance(values.begin(), item));
-            };
-            SendMessageW(effectMenus[0], CB_SETCURSEL, find(clipfx::presets, value(fx, "preset"), 0), 0);
             SendMessageW(effectMenus[1], CB_SETCURSEL, flag(editor, "outEffectEnabled", true) ?
                 1 + find(clipfx::outPresets, value(editor, "outPreset"), -1) : 0, 0);
-            SendMessageW(effectMenus[2], CB_SETCURSEL, find(clipfx::divisions, value(fx, "division"), 1), 0);
             SendMessageW(effectMenus[3], CB_SETCURSEL, find(clipfx::divisions, value(editor, "outBeatDivision"), 0), 0);
-            SendMessageW(effectEnabled, BM_SETCHECK, flag(fx, "enabled") ? BST_CHECKED : BST_UNCHECKED, 0);
-            const std::array amounts{number(fx, "strength", .55), number(fx, "wet", .35), number(editor, "outEffectStrength", 1)};
-            for (size_t i = 0; i < amounts.size(); ++i) {
-                const auto amount = amounts[i];
-                SetWindowTextW(controls[i], formatted(100 * amount, 0).c_str());
-                EnableWindow(controls[i], song != nullptr);
-                ShowWindow(controls[i], SW_SHOWNA);
-            }
-            checkRoutes(0, has(fx, "route") ? stemMask(fx.at("route")) : allStemParts);
+            checkRoutes(0, continuousEffectRoute(fx));
             checkRoutes(4, has(editor, "outEffectRoute") ? stemMask(editor.at("outEffectRoute")) : allStemParts);
         }
     }
@@ -1234,6 +1248,7 @@ struct App {
         if (mask == allStemParts || mask == 0) commit();
         else separateStems(id, std::move(commit));
     }
+#endif
 
     void changeClipEffects() {
         const auto* current = sourceMode ? nullptr : selected();
@@ -1255,14 +1270,36 @@ struct App {
                 throw std::runtime_error("效果強度與 D/W 請輸入 0 至 100。");
             return amount / 100;
         };
-        const auto continuousRoute = readRoute(0);
-        const auto outRoute = readRoute(4);
-        const auto out = option(1);
         const bool enabled = SendMessageW(effectEnabled, BM_GETCHECK, 0, 0) == BST_CHECKED;
         Json settings{
             {"continuousFX", {{"enabled", enabled}, {"preset", clipfx::presets.at(option(0))},
                 {"division", clipfx::divisions.at(option(2))}, {"strength", readAmount(0)}, {"wet", readAmount(1)}}}
         };
+        auto commit = [this, id, clipID](const Json& changed) {
+            auto* target = audioTarget(id, clipID);
+            if (!target) return;
+            edit();
+            Json& editor = clipID.empty() ? (*target)["windowsSourceFX"] : *target;
+            if constexpr (isWindowsPro) {
+                if (clipID.empty()) editor = changed;
+                else {
+                    for (const auto key : {"outPreset", "outBeatDivision", "outEffectRoute", "outEffectEnabled", "outEffectStrength"})
+                        editor.erase(key);
+                    editor.update(changed);
+                }
+            } else {
+                if (!editor.is_object()) editor = Json::object();
+                auto& effect = editor["continuousFX"];
+                if (!effect.is_object()) effect = Json::object();
+                effect.update(changed.at("continuousFX"));
+            }
+            status = isWindowsPro ? L"已套用效果" : L"已套用持續效果設定";
+            refresh();
+        };
+#ifdef BEATBLOCKS_WINDOWS_PRO
+        const auto continuousRoute = readRoute(0);
+        const auto outRoute = readRoute(4);
+        const auto out = option(1);
         if (continuousRoute != allStemParts) settings["continuousFX"]["route"] = stemNames(continuousRoute);
         if (out) {
             settings["outPreset"] = clipfx::outPresets.at(out - 1);
@@ -1270,24 +1307,16 @@ struct App {
             if (outRoute != allStemParts) settings["outEffectRoute"] = stemNames(outRoute);
             settings["outEffectStrength"] = readAmount(2);
         }
-        auto commit = [this, id, clipID, settings] {
-            auto* target = audioTarget(id, clipID);
-            if (!target) return;
-            edit();
-            if (clipID.empty()) (*target)["windowsSourceFX"] = settings;
-            else {
-                for (const auto key : {"outPreset", "outBeatDivision", "outEffectRoute", "outEffectEnabled", "outEffectStrength"})
-                    target->erase(key);
-                target->update(settings);
-            }
-            status = L"已套用效果";
-            refresh();
-        };
         if ((enabled && continuousRoute != 0 && continuousRoute != allStemParts) ||
-            (out && outRoute != 0 && outRoute != allStemParts)) separateStems(id, std::move(commit));
-        else commit();
+            (out && outRoute != 0 && outRoute != allStemParts)) {
+            separateStems(id, [commit = std::move(commit), settings = std::move(settings)] { commit(settings); });
+            return;
+        }
+#endif
+        commit(settings);
     }
 
+#ifdef BEATBLOCKS_WINDOWS_PRO
     void changeVST() {
         auto* target = sourceMode ? session.mutableSource(songId) : &session.tracks()[lane];
         if (!target) return;
@@ -1356,11 +1385,14 @@ struct App {
             break;
         }
 #ifdef BEATBLOCKS_WINDOWS_PRO
-        case StemPanel: case ClipFXPanel:
+        case StemPanel:
+#endif
+        case ClipFXPanel:
             audioPanel = audioPanel == id ? 0 : id;
             masteringPanel = false;
             layout();
             break;
+#ifdef BEATBLOCKS_WINDOWS_PRO
         case RestoreStem: if (!stemWork) changeStem(true); break;
         case VSTPanel: changeVST(); break;
 #endif
@@ -1455,10 +1487,10 @@ struct App {
                 status = L"正在取消 Stem 分離…";
                 invalidate();
             } else if (audioPanel == StemPanel) changeStem(false);
-            else if (audioPanel == ClipFXPanel) changeClipEffects();
             else
 #endif
-                apply();
+            if (audioPanel == ClipFXPanel) changeClipEffects();
+            else apply();
             break;
         case MainOut:
             if constexpr (isWindowsPro) {
@@ -1524,7 +1556,7 @@ HMENU mainMenu() {
         submenu(L"製作", {{Arrangement, L"編曲與取樣 Pad"}, {Serato, L"Serato 歌單"},
             {ClipFXPanel, L"持續效果與片尾效果"}, {MainOut, L"Main Out 調音"}});
         submenu(L"音訊", {{StemPanel, L"Stem 分離"}, {VSTPanel, L"FX / VST3"}});
-    }
+    } else submenu(L"音訊", {{ClipFXPanel, L"持續效果"}});
     submenu(L"說明", {{About,L"關於與快捷鍵"}});
     return menu;
 }
@@ -1700,6 +1732,9 @@ bool smoke(App& app, const fs::path& wav, const fs::path& report) {
         const bool hasMainOutButton = std::any_of(app.buttons.begin(), app.buttons.end(),
             [](const auto& button) { return button.first == MainOut; });
         check(hasMainOutButton == isWindowsPro, "PRO controls do not match the Windows edition");
+        check(std::any_of(app.buttons.begin(), app.buttons.end(), [](const auto& button) {
+            return button.first == ClipFXPanel;
+        }), "The continuous effect control is missing");
         for (const auto command : {StemPanel, VSTPanel}) {
             const bool hasButton = std::any_of(app.buttons.begin(), app.buttons.end(), [command](const auto& item) {
                 return item.first == command;
@@ -1863,6 +1898,84 @@ bool smoke(App& app, const fs::path& wav, const fs::path& report) {
               fs::is_regular_file(resolveMedia(newDocument, value(copiedSong.at("stemPaths"), "vocals"))) &&
               copied.mix().samples == dryMix.samples && copied.hasUnsupportedMix(),
               "Lite did not preserve inactive PRO settings and existing Stem media on Save As");
+
+        app.session = opened;
+        app.session.setProMastering({});
+        app.songId = sourceID;
+        app.lane = 1;
+        app.selection = value(copiedTrack.at("clips").front(), "id");
+        app.command(ClipFXPanel);
+        check(app.audioPanel == ClipFXPanel && GetMenuState(GetMenu(app.window), ClipFXPanel, MF_BYCOMMAND) != UINT(-1) &&
+            SendMessageW(app.effectMenus[0], CB_GETCOUNT, 0, 0) == static_cast<LRESULT>(clipfx::presets.size()) &&
+            !app.effectMenus[1] && !app.effectMenus[3] && !app.routeFields[0],
+            "Lite continuous controls are missing or expose an unsupported routing or tail option");
+        const auto applyContinuous = [&] {
+            SendMessageW(app.effectEnabled, BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageW(app.effectMenus[0], CB_SETCURSEL, 15, 0);
+            SendMessageW(app.effectMenus[2], CB_SETCURSEL, 2, 0);
+            SetWindowTextW(app.controls[0], L"85");
+            SetWindowTextW(app.controls[1], L"80");
+            app.command(Apply);
+        };
+        applyContinuous();
+        const auto wetMix = app.session.mix();
+        check(value(app.selected()->at("continuousFX"), "preset") == "overdrive", "Lite did not save the selected preset");
+        check(wetMix.samples != dryMix.samples, "Lite clip effect did not alter the sound");
+        check(wetMix.frames() == dryMix.frames(), "Lite clip effect changed the timeline duration");
+        check(!app.session.hasUnsupportedMix(), "Lite reported its continuous effect as unsupported");
+        app.transport();
+        check(app.pending.valid() && app.pending.get().samples == wetMix.samples, "Lite timeline playback omitted its continuous effect");
+        app.resetAudio();
+        app.command(SourceMode);
+        check(app.session.renderSource(sourceID).samples == original->audio.samples,
+            "Lite clip processing leaked into the whole-song editor");
+        applyContinuous();
+        const auto wetSource = app.session.renderSource(sourceID);
+        check(wetSource.frames() == original->audio.frames() && wetSource.samples != original->audio.samples &&
+            app.session.mix().samples == wetMix.samples && !app.session.hasUnsupportedMix(),
+            "Lite whole-song processing did not render independently from the timeline");
+        app.transport();
+        check(app.pending.valid() && app.pending.get().samples == wetSource.samples, "Lite single-song playback omitted its continuous effect");
+        app.resetAudio();
+        const auto fxDocument = report.parent_path() / "Lite Continuous FX" / "FX.beatblocks";
+        writeSession(app.session, fxDocument);
+        const auto savedFX = Session::open(fxDocument, decodeAudio);
+        check(savedFX.mix().samples == wetMix.samples && savedFX.renderSource(sourceID).samples == wetSource.samples,
+            "Lite lost effect settings across save and reopen");
+        for (const auto& [name, processed] : {std::pair{"Single FX.wav", &wetSource}, std::pair{"Mix FX.wav", &wetMix}}) {
+            const auto path = report.parent_path() / name;
+            writeWav(path, *processed);
+            const auto exported = decodeAudio(path);
+            check(exported.frames() == processed->frames() && exported.channels == processed->channels &&
+                std::equal(exported.samples.begin(), exported.samples.end(), processed->samples.begin(),
+                    [](float a, float b) { return std::abs(a - std::clamp(b, -1.f, 1.f)) < .0001f; }),
+                "Lite WAV export did not match the wet playback waveform");
+        }
+        log << "PASS: Lite 16-preset whole-song and clip FX, playback, WAV export, and save/reopen.\n";
+
+        auto& fxClip = *app.selected();
+        auto& fxSong = *app.session.mutableSource(sourceID);
+        fxClip["outPreset"] = "echoOut";
+        fxClip["outEffectRoute"] = stemNames(8);
+        fxClip["continuousFX"]["route"] = stemNames(8);
+        fxSong["windowsSourceFX"]["continuousFX"]["route"] = stemNames(1);
+        app.refresh();
+        check(IsWindowEnabled(app.effectEnabled) && app.session.renderSource(sourceID).samples == wetSource.samples,
+            "Lite did not apply continuous processing to the original song with a saved PRO route");
+        SetWindowTextW(app.controls[0], L"70");
+        app.command(Apply);
+        const auto& songEffect = fxSong.at("windowsSourceFX").at("continuousFX");
+        check(songEffect.at("route") == stemNames(1) && std::abs(number(songEffect, "strength") - .70) < 1e-7,
+            "Lite lost the source route when editing other effect parameters");
+        app.command(MultiMode);
+        check(IsWindowEnabled(app.effectEnabled) && app.session.mix().samples == wetMix.samples,
+            "Lite did not apply continuous processing to the original clip or altered the audio with its PRO tail");
+        applyContinuous();
+        check(app.selected()->at("outPreset") == "echoOut" && app.selected()->at("outEffectRoute") == stemNames(8) &&
+            app.selected()->at("continuousFX").at("route") == stemNames(8) && app.session.hasUnsupportedMix() &&
+            app.session.mix().samples == wetMix.samples, "Lite edits lost PRO tail data or rendered it");
+        log << "PASS: Lite processes original audio even with saved PRO routing, preserves routing, and bypasses tails.\n";
+        app.command(ClipFXPanel);
         app.command(StemPanel);
         app.command(VSTPanel);
         check(!app.audioPanel && !app.stemWork, "Lite opened a disabled audio panel");

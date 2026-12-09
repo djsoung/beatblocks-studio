@@ -1,4 +1,4 @@
-# BeatBlocks Studio for Windows · PRO 0.1.2／Lite 0.1.3
+# BeatBlocks Studio for Windows · PRO 0.1.2／Lite 0.1.4
 
 製作人 DJ Soung
 
@@ -15,7 +15,12 @@ PRO 安裝包內附四聲部分離模型、ONNX Runtime、VST3 處理程式和 m
 - 指標拖片段本身移動。拖下側兩端裁切，拖上側兩角調淡入淡出。右側可輸入 BPM、第一拍、音量、淡化及速度。
 - 開啟「拍格」後顯示拍線。選取方塊、移動播放指針，再按「設定拍格起點」可調整這個方塊的第一拍。空白鍵播放／暫停，L 切換循環。滾輪以滑鼠位置縮放，Shift＋滾輪換音軌，Ctrl＋滾輪左右平移。
 - Ctrl＋Z 復原，Ctrl＋Y 重做。可複製片段並貼到播放頭，也可刪除選取的片段。
-- 「輸出 WAV」在單曲模式匯出所選歌曲，在多軌模式匯出總混音。PRO 的播放與匯出共用同一組 Stem 和效果設定。
+- 「輸出 WAV」在單曲模式匯出所選歌曲，在多軌模式匯出總混音。播放和 WAV 會套用相同的效果設定。
+
+## 持續效果
+
+- Lite 點右側「持續效果」，PRO 點「片段效果」。可選 Echo、Reverb、濾波、Chorus、Gate、Overdrive 等 16 種內建效果，再調整效果拍數、強度和乾／濕比例。勾選「啟用持續效果」後按「套用」。
+- 「單曲」套用到整首，「多軌」套用到所選片段。PRO 可另外選擇效果要處理的 Stem 聲部和片尾效果。
 
 ## PRO 的 Stem 與 VST3
 
@@ -27,7 +32,7 @@ PRO 安裝包內附四聲部分離模型、ONNX Runtime、VST3 處理程式和 m
 
 - **編曲**可從「製作 → 編曲與取樣 Pad」進入。用 `1234`、`QWER`、`ASDF`、`ZXCV` 觸發對應的 16 個 Pad。建立場景、編輯步進、安排重複次數、試聽，並將編曲送到多軌播放頭。Windows 同步變速時，音高會隨速度變化。
 - **Serato 歌單**可從「製作 → Serato 歌單」進入。支援新版 SQLite 和舊版 `.crate`，可搜尋、顯示歌單 BPM、試播本機歌曲前 30 秒，並匯入軟體。讀取時不會修改原歌單。
-- **片段效果**可從右側「片段效果」進入。持續效果與片尾效果各有開關、拍數和 Stem 路由。持續效果包括 Echo、Reverb、濾波、Chorus、Gate、Overdrive 等，片尾可選 Echo Out、Reverb Out、Vinyl Brake。
+- **片尾效果**可從右側「片段效果」設定。可選 Echo Out、Reverb Out、Vinyl Brake，有獨立開關、拍數和 Stem 路由。
 - **Main Out 調音**處理多軌混音後的總輸出。可設定立體聲寬度、壓縮閾值、比例、峰值上限、低頻和高頻 EQ，以及總輸出音量。
 
 ## Session 與平台差異

@@ -125,6 +125,14 @@ inline Json stemNames(unsigned mask) {
     return result;
 }
 
+inline unsigned continuousEffectRoute(const Json& effect) {
+    return has(effect, "route") ? stemMask(effect.at("route")) : allStemParts;
+}
+
+inline bool hasEndingEffect(const Json& clip) {
+    return has(clip, "outPreset") && flag(clip, "outEffectEnabled", true);
+}
+
 struct Session {
     using Decoder = std::function<AudioBuffer(const fs::path&)>;
     Json data = {{"version", 1}, {"sources", Json::array()}, {"tracks", Json::array()}, {"markers", Json::array()}};
@@ -257,7 +265,7 @@ struct Session {
             for (const auto& song : data.at("sources")) {
                 if ((has(song, "wholeSongStemParts") && stemMask(song["wholeSongStemParts"]) != allStemParts) ||
                     (has(song, "windowsSourceVST") && !flag(song["windowsSourceVST"], "bypassed")) ||
-                    has(song, "windowsSourceFX")) return true;
+                    (has(song, "windowsSourceFX") && hasEndingEffect(song.at("windowsSourceFX")))) return true;
             }
         }
         for (const auto& lane : tracks()) {
@@ -271,8 +279,7 @@ struct Session {
             for (const auto& clip : lane.at("clips")) {
                 if constexpr (!isWindowsPro) {
                     if ((has(clip, "stemSelection") && stemMask(clip["stemSelection"]) != allStemParts) ||
-                        (has(clip, "outPreset") && flag(clip, "outEffectEnabled", true)) ||
-                        (has(clip, "continuousFX") && flag(clip["continuousFX"], "enabled"))) return true;
+                        hasEndingEffect(clip)) return true;
                 }
                 if (has(clip, "crossfadeFrom") || (rate(clip) != 1 && flag(clip, "preservePitch", true))) return true;
             }
@@ -298,16 +305,25 @@ struct Session {
 
     void addProcessedClip(MixTrack& track, MixClip voice, const Json& clip, const std::string& id,
                           std::deque<AudioBuffer>& buffers) const {
+        const Json empty = Json::object();
+        const auto& fx = has(clip, "continuousFX") ? clip.at("continuousFX") : empty;
+        if constexpr (!isWindowsPro) {
+            if (!flag(fx, "enabled")) {
+                track.clips.push_back(std::move(voice));
+                return;
+            }
+        }
         const auto* song = source(id);
-        const auto* selection = has(clip, "stemSelection") ? &clip.at("stemSelection") :
-            song && has(*song, "wholeSongStemParts") ? &song->at("wholeSongStemParts") : nullptr;
-        const unsigned mask = selection ? stemMask(*selection) : allStemParts;
-        const auto fx = isWindowsPro && has(clip, "continuousFX") ? clip.at("continuousFX") : Json::object();
+        unsigned mask = allStemParts;
+        if constexpr (isWindowsPro) {
+            if (has(clip, "stemSelection")) mask = stemMask(clip.at("stemSelection"));
+            else if (song && has(*song, "wholeSongStemParts")) mask = stemMask(song->at("wholeSongStemParts"));
+        }
         const auto preset = value(fx, "preset");
         const auto strength = static_cast<float>(std::clamp(number(fx, "strength", .55), 0., 1.));
         const auto wet = static_cast<float>(std::clamp(number(fx, "wet", .35), 0., 1.));
-        const auto continuousRoute = has(fx, "route") ? stemMask(fx.at("route")) : allStemParts;
-        const bool continuous = isWindowsPro && flag(fx, "enabled") && strength > 0 && wet > 0 &&
+        const auto continuousRoute = isWindowsPro ? continuousEffectRoute(fx) : allStemParts;
+        const bool continuous = flag(fx, "enabled") && strength > 0 && wet > 0 &&
             (continuousRoute & mask) != 0;
         const auto ending = isWindowsPro && flag(clip, "outEffectEnabled", true) ? value(clip, "outPreset") : "";
         const auto outWet = static_cast<float>(std::clamp(number(clip, "outEffectStrength", 1), 0., 1.));
@@ -361,23 +377,30 @@ struct Session {
         track.clips.push_back(std::move(voice));
     }
 
+    bool hasSourceClipEffects(const Json& song) const {
+        if (!has(song, "windowsSourceFX")) return false;
+        if constexpr (isWindowsPro) return true;
+        const auto& editor = song.at("windowsSourceFX");
+        if (!has(editor, "continuousFX")) return false;
+        const auto& effect = editor.at("continuousFX");
+        return flag(effect, "enabled") && number(effect, "strength", .55) > 0 && number(effect, "wet", .35) > 0;
+    }
+
     AudioBuffer renderSource(const std::string& id) const {
         const auto* recording = asset(id);
         const auto* song = source(id);
         if (!recording || !song) throw std::runtime_error("找不到單曲音檔。");
         std::optional<AudioBuffer> processed;
-        if constexpr (isWindowsPro) {
-            if (has(*song, "windowsSourceFX")) {
-                MixTrack track;
-                MixClip whole;
-                whole.audio = &recording->audio;
-                whole.end = recording->audio.duration();
-                std::deque<AudioBuffer> buffers;
-                addProcessedClip(track, whole, song->at("windowsSourceFX"), id, buffers);
-                processed = renderMix({std::move(track)});
-            }
-            if (!processed) processed = processedSource(id);
+        if (hasSourceClipEffects(*song)) {
+            MixTrack track;
+            MixClip whole;
+            whole.audio = &recording->audio;
+            whole.end = recording->audio.duration();
+            std::deque<AudioBuffer> buffers;
+            addProcessedClip(track, whole, song->at("windowsSourceFX"), id, buffers);
+            processed = renderMix({std::move(track)});
         }
+        if constexpr (isWindowsPro) if (!processed) processed = processedSource(id);
 #if defined(_WIN32) && defined(BEATBLOCKS_WINDOWS_PRO)
         if (has(*song, "windowsSourceVST")) {
             const auto effect = vst3::effectFromJson(song->at("windowsSourceVST"));
@@ -418,8 +441,7 @@ struct Session {
                 if (has(clip, "panPoints") && clip["panPoints"].is_array())
                     for (const auto& point : clip["panPoints"])
                         sample.panPoints.push_back({number(point, "time"), number(point, "pan")});
-                if constexpr (isWindowsPro) addProcessedClip(part, std::move(sample), clip, id, buffers);
-                else part.clips.push_back(std::move(sample));
+                addProcessedClip(part, std::move(sample), clip, id, buffers);
             }
 #if defined(_WIN32) && defined(BEATBLOCKS_WINDOWS_PRO)
             if (audible && has(lane, "effect")) {

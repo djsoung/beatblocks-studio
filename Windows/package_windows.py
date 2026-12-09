@@ -14,7 +14,7 @@ from pathlib import Path, PureWindowsPath
 from stage_stem_runtime import MODELS, ORT_DLLS, PRIVATE_QA_MARKER, sha256, vc_files
 
 ARCHITECTURES = {"x64": 0x8664, "ARM64": 0xAA64}
-EDITIONS = {"PRO": "0.1.2", "Lite": "0.1.3"}
+EDITIONS = {"PRO": "0.1.2", "Lite": "0.1.4"}
 WINDOWS = Path(__file__).resolve().parent
 
 
