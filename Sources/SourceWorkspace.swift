@@ -193,6 +193,7 @@ struct SourceWorkspace: View {
 
     private func toolRail(for source: SourceMedia, scale: Double) -> some View {
         let progress = model.stemProgress.flatMap { $0.sourceID == source.id ? $0 : nil }
+        let showsStems = BuildEdition.isPro && stemsOpen
         let showsContinuousFX = BuildEdition.isPro && continuousFXOpen
         let toolRowHeight: CGFloat = beatGridControlsVisible || showsContinuousFX ? 77 : 64
         return VStack(spacing: 0) {
@@ -211,7 +212,7 @@ struct SourceWorkspace: View {
                 }
             }
             .frame(height: showDJControls ? 77 : 42)
-            if beatGridControlsVisible || stemsOpen || showsContinuousFX {
+            if beatGridControlsVisible || showsStems || showsContinuousFX {
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
@@ -225,14 +226,14 @@ struct SourceWorkspace: View {
                                     .id(source.id)
                                     .id(InlineTool.beatGrid)
                             }
-                            if stemsOpen {
+                            if showsStems {
                                 if beatGridControlsVisible { toolRailDivider }
                                 stemStrip(for: source, progress: progress)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(InlineTool.stems)
                             }
                             if showsContinuousFX {
-                                if beatGridControlsVisible || stemsOpen { toolRailDivider }
+                                if beatGridControlsVisible || showsStems { toolRailDivider }
                                 continuousFXStrip
                                     .id(InlineTool.continuousFX)
                             }
@@ -323,41 +324,39 @@ struct SourceWorkspace: View {
                 .buttonStyle(EditorButton(primary: beatGridControlsVisible))
                 .accessibilityAddTraits(beatGridControlsVisible ? .isSelected : [])
                 .help("在波形上方顯示或隱藏拍格校正")
-            Button { toggleInline(.stems, open: $stemsOpen) } label: {
-                if progress != nil {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text(verbatim: "Stem")
-                    }
-                } else {
-                    Label("Stem", systemImage: "waveform")
-                }
-            }
-            .buttonStyle(EditorButton(primary: stemsOpen || source.wholeSongStemParts != nil))
-            .accessibilityLabel("整首 Stem")
-            .accessibilityValue(progress.map { AppText.label($0.stageText) }
-                ?? AppText.label(source.wholeSongStemParts == nil ? "原音" : "已套用整首"))
-            .accessibilityAddTraits(stemsOpen ? .isSelected : [])
             if BuildEdition.isPro {
+                Button { toggleInline(.stems, open: $stemsOpen) } label: {
+                    if progress != nil {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text(verbatim: "Stem")
+                        }
+                    } else {
+                        Label("Stem", systemImage: "waveform")
+                    }
+                }
+                .buttonStyle(EditorButton(primary: stemsOpen || source.wholeSongStemParts != nil))
+                .accessibilityLabel("整首 Stem")
+                .accessibilityValue(progress.map { AppText.label($0.stageText) }
+                    ?? AppText.label(source.wholeSongStemParts == nil ? "原音" : "已套用整首"))
+                .accessibilityAddTraits(stemsOpen ? .isSelected : [])
                 Button("持續效果", systemImage: "waveform.path.ecg") {
                     toggleInline(.continuousFX, open: $continuousFXOpen)
                 }
                 .buttonStyle(EditorButton(primary: continuousFXOpen || djSettings.continuousFX.enabled))
                 .accessibilityAddTraits(continuousFXOpen ? .isSelected : [])
-            }
-            Button { insertEffectOpen.toggle() } label: {
-                Label { Text(verbatim: "FX / VST") } icon: { Image(systemName: "puzzlepiece.extension") }
-            }
-            .buttonStyle(EditorButton(primary: insertEffectOpen || djSettings.insertEffect?.bypassed == false))
-            .accessibilityLabel("單曲外掛")
-            .popover(isPresented: $insertEffectOpen, arrowEdge: .bottom) {
-                InsertEffectPanel(title: "單曲外掛", selected: Binding(get: { djSettings.insertEffect }, set: {
-                    var next = djSettings
-                    next.insertEffect = $0
-                    onDJChange(next)
-                }), disabled: model.busy != nil)
-            }
-            if BuildEdition.isPro {
+                Button { insertEffectOpen.toggle() } label: {
+                    Label { Text(verbatim: "FX / VST") } icon: { Image(systemName: "puzzlepiece.extension") }
+                }
+                .buttonStyle(EditorButton(primary: insertEffectOpen || djSettings.insertEffect?.bypassed == false))
+                .accessibilityLabel("單曲外掛")
+                .popover(isPresented: $insertEffectOpen, arrowEdge: .bottom) {
+                    InsertEffectPanel(title: "單曲外掛", selected: Binding(get: { djSettings.insertEffect }, set: {
+                        var next = djSettings
+                        next.insertEffect = $0
+                        onDJChange(next)
+                    }), disabled: model.busy != nil)
+                }
                 Button("單曲調音", systemImage: "dial.medium", action: onOpenMastering)
                     .buttonStyle(EditorButton(primary: djSettings.mastering.isActive))
                     .disabled(model.busy != nil)

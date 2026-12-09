@@ -30,6 +30,16 @@ def main():
         info = plistlib.load(stream)
     product = info["CFBundleDisplayName"]
     version = info["CFBundleShortVersionString"]
+    is_lite = product.endswith(" Lite")
+    if is_lite:
+        bundled_zh = "單曲及多軌剪輯、拍格、EQ 和 MP3 匯出工具都在 App 裡，拖曳安裝後即可使用。"
+        bundled_en = "Waveform and multitrack editing, beat grids, EQ, and MP3 export are included."
+        plugins_zh = plugins_en = ""
+    else:
+        bundled_zh = "目前版別的內建功能、離線 Stem 分離與模型、內附效果器、VST3 執行元件和 MP3 匯出工具都在 App 裡，拖曳安裝後即可使用。"
+        bundled_en = "Offline stem separation, its model, the included effects, the VST3 host, and MP3 export are bundled."
+        plugins_zh = '<p class="support">若要使用 Ozone、RX 或其他自備的 AU／VST3 外掛，請另外安裝該外掛。</p>'
+        plugins_en = "<p>Install any third-party AU or VST3 plug-ins you want to use separately.</p>"
     installed_app = shlex.quote(str(Path("/Applications") / app.name))
     command = "sudo xattr -d com.apple.quarantine " + installed_app
     icon = app / "Contents/Resources/AppIcon.icns"
@@ -51,12 +61,16 @@ def main():
             .replace("{{APP}}", html.escape(product))
             .replace("{{VERSION}}", html.escape(version))
             .replace("{{QUARANTINE_COMMAND}}", html.escape(command))
+            .replace("{{BUNDLED_FEATURES_ZH}}", html.escape(bundled_zh))
+            .replace("{{BUNDLED_FEATURES_EN}}", html.escape(bundled_en))
+            .replace("{{EXTERNAL_PLUGINS_ZH}}", plugins_zh)
+            .replace("{{EXTERNAL_PLUGINS_EN}}", plugins_en)
             .replace("{{ICON}}", base64.b64encode(icon_png.read_bytes()).decode("ascii")),
             encoding="utf-8",
         )
         image = stage / output.name
         build_dmg(str(image), product, settings={
-            "format": "ULMO" if product.endswith(" Lite") else "UDZO",
+            "format": "ULMO" if is_lite else "UDZO",
             "files": [str(app), str(guide)],
             "symlinks": {"Applications": "/Applications"},
             "icon": str(icon),

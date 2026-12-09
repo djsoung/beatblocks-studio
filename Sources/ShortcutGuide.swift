@@ -103,7 +103,8 @@ struct ShortcutGuide: View {
     private var djay: [Entry] {
         [
             .init("1", "播放／暫停"), .init("2", "將此音軌選取片段同步 BPM"),
-            .init("3 / 4", "跳到前一拍／下一拍"), .init("5", "切換所選音軌的外掛旁通"),
+            .init("3 / 4", "跳到前一拍／下一拍"),
+        ] + (BuildEdition.isPro ? [.init("5", "切換所選音軌的外掛旁通")] : []) + [
             .init("⌥2", "設定第一拍"), .init("⌘+ / ⌘−", "放大／縮小波形與時間軸"),
             .init("⌃⌥3 / ⌃⌥4", "降低／提高 BPM"), .init("⌃⌥5", "切換鎖定音高"),
             .init("⌃Q ↑ / ⌃A ↓", "音量"), .init("⌃W ↑ / ⌃S ↓", "低頻"),

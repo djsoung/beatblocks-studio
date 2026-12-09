@@ -659,11 +659,13 @@ private struct Editor: View {
             Divider()
             HStack(spacing: 0) {
                 PlaybackMixLevels(meters: model.playbackMeters)
-                Button("Main Out", systemImage: "slider.horizontal.3") { masterOpen.toggle() }
-                    .buttonStyle(EditorButton(primary: model.session.masterEffect?.bypassed == false))
-                    .help("選擇並設定主輸出 Audio Unit")
-                    .popover(isPresented: $masterOpen, arrowEdge: .top) { MasterEffectPanel(model: model) }
-                    .padding(.trailing, 10)
+                if BuildEdition.isPro {
+                    Button("Main Out", systemImage: "slider.horizontal.3") { masterOpen.toggle() }
+                        .buttonStyle(EditorButton(primary: model.session.masterEffect?.bypassed == false))
+                        .help("選擇並設定主輸出 Audio Unit")
+                        .popover(isPresented: $masterOpen, arrowEdge: .top) { MasterEffectPanel(model: model) }
+                        .padding(.trailing, 10)
+                }
             }
             .background(panelColor)
         }
@@ -1201,7 +1203,7 @@ private struct Editor: View {
             mixer[keyPath: key] += step
             model.setTrackDJMixer(mixer, on: track.id)
         case .toggleFX:
-            guard !sourceMode, let track = model.selectedTrack, var effect = track.effect else { return false }
+            guard BuildEdition.isPro, !sourceMode, let track = model.selectedTrack, var effect = track.effect else { return false }
             effect.bypassed.toggle()
             model.setTrackEffect(effect, on: track.id)
         case .cue(let slot, let set):
@@ -1615,7 +1617,7 @@ private struct Editor: View {
                     .frame(width: 55)
                     .disabled(model.busy != nil)
                 }
-                trackEffectSlot(track)
+                if BuildEdition.isPro { trackEffectSlot(track) }
                 if laneHeight >= 99 {
                     Text(AppText.label(track.automatic ? "自動接續" : "自由放置"))
                         .font(.system(size: 9, weight: .medium)).foregroundStyle(textSoft)
@@ -1691,7 +1693,7 @@ private struct Editor: View {
                     model.setTrackDJVolume(value, on: track.id)
                 }
             )
-            trackEffectSlot(track, height: buttonHeight)
+            if BuildEdition.isPro { trackEffectSlot(track, height: buttonHeight) }
         }
         .padding(.vertical, verticalPadding)
     }
@@ -3126,8 +3128,8 @@ private struct Editor: View {
                         }
                 }
             }
-            guidedInspectorDisclosure(.stems, tip: .stem) { stemControls(clip) }
             if BuildEdition.isPro {
+                guidedInspectorDisclosure(.stems, tip: .stem) { stemControls(clip) }
                 guidedInspectorDisclosure(.continuousEffects, tip: .continuousEffects) {
                     ClipContinuousFXControls(settings: clip.continuousFXSettings) {
                         presentFirstUse(.continuousEffects)
@@ -3457,7 +3459,7 @@ enum InspectorSection: String, CaseIterable {
     case fades, crossfade, tempoSync, timingWarnings
 
     private var isAvailable: Bool {
-        BuildEdition.isPro || (self != .continuousEffects && self != .outEffects)
+        BuildEdition.isPro || (self != .stems && self != .continuousEffects && self != .outEffects)
     }
 
     func isVisible(in hidden: String) -> Bool {

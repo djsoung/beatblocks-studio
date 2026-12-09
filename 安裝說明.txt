@@ -25,12 +25,12 @@ No such xattr，表示這個 App 已經沒有該標記。
 
 Stem、效果和 EQ
 
-選取片段後按右側「讀取 Stem」，可離線分離人聲、旋律、
-Bass、鼓聲。App 內含 Stemd 0.3.0 和 Quality 模型。
+在 PRO 選取片段後按右側「讀取 Stem」，可離線分離人聲、旋律、
+Bass、鼓聲。PRO 內含 Stemd 0.3.0 和 Quality 模型。
 內附模型採 CC BY-NC-SA 4.0，限非商業使用。
 https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer
 
-單曲工具列按 Stem，可選擇要保留的聲部，再套用整首或還原原音。
+PRO 的單曲工具列按 Stem，可選擇要保留的聲部，再套用整首或還原原音。
 單曲和多軌的「持續效果」都可選聲部路由。
 「片尾效果」另外提供 Echo Out、Reverb Out、Vinyl Brake。音軌的「FX」
 可選內建 mda VST3。單曲和多軌 DJ 控制都有高、中、低頻 EQ，
@@ -43,7 +43,7 @@ https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_rofo
 總輸出處理多軌混音後的 Main Out。兩者都有頻譜、立體聲相位圖、EQ、
 壓縮曲線和峰值限制。兩種調音都可自動分析，匯出混音會套用專案的總輸出設定。
 混音器可調各軌 BPM、EQ、濾波和音量，Main Out 有獨立的總音量。
-「主輸出外掛」可選這台 Mac 已安裝的相容 Audio Unit。
+PRO 的「主輸出外掛」可選這台 Mac 已安裝的相容 Audio Unit。
 
 多軌剪輯
 

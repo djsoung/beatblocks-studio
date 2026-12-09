@@ -2,7 +2,7 @@
 
 BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌編輯器。它在本機讀取音檔，估算拍速與樂段，再讓你把片段拖到時間軸上編排。
 
-Lite 提供單曲、多軌剪輯、混音器、EQ、Stem、音軌外掛與 Audition 專案匯入。編曲、持續效果、片尾效果、調音及 Serato 歌單可在 PRO 使用。
+Lite 提供單曲、多軌剪輯、混音器、EQ 與 Audition 專案匯入。PRO 另有 Stem 分軌、外掛、編曲、持續效果、片尾效果、調音及 Serato 歌單。
 
 DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使用說明」開啟。App 選單可手動檢查更新，齒輪可設定自動檢查。多軌的各組右側功能可收合，並可從「視窗 → 右側內容」勾選。
 
@@ -15,7 +15,7 @@ DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使
 | macOS 1.0.0（Apple Silicon，macOS 14 以上） | [PRO DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0) | [Lite DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0-lite) |
 | Windows 0.1.1 預覽（x64／ARM64） | [PRO Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12) | [Lite Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12-lite) |
 
-打開 DMG，將 App 拖入「應用程式」。Mac 版以本機簽署，尚未取得 Apple 公證。核對下載來源後，請開啟 DMG 內的「首次開啟助手」查看步驟。另可參考 [Apple 支援](https://support.apple.com/zh-tw/102445)。內附的 Stem 模型採 CC BY-NC-SA 4.0 授權，限非商業使用。
+打開 DMG，將 App 拖入「應用程式」。Mac 版以本機簽署，尚未取得 Apple 公證。核對下載來源後，請開啟 DMG 內的「首次開啟助手」查看步驟。另可參考 [Apple 支援](https://support.apple.com/zh-tw/102445)。PRO 內附的 Stem 模型採 CC BY-NC-SA 4.0 授權，限非商業使用。
 
 1. 在 Apple Silicon Mac（macOS 14 以上）安裝並開啟「BeatBlocks Studio PRO.app」。
 2. 左上「匯入音檔」可一次選多首。選取清單中的歌曲，左中會顯示它的分析段落，左下會列出可復原的剪輯紀錄。可讀取系統支援的 WAV、MP3、M4A 等格式。
@@ -126,9 +126,9 @@ Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工�
 
 匯入時會自動分段比對原曲拍點和拍格。相鄰同曲片段若相位差超過 30 毫秒，會跳出可定位的接點警告，工具列及齒輪可關閉。
 
-## Stem 與效果
+## PRO 的 Stem 與效果
 
-在單曲按 Stem，可在工具列下排選人聲、鼓聲、Bass 和旋律，再套用整首或還原原音。多軌可選取方塊，在右側按「讀取 Stem」。兩邊會顯示分離進度，持續效果都能選擇要處理的聲部。App 內建 Stemd 0.3.0 和 Quality 模型，用於本機離線分離。
+在單曲按 Stem，可在工具列下排選人聲、鼓聲、Bass 和旋律，再套用整首或還原原音。多軌可選取方塊，在右側按「讀取 Stem」。兩邊會顯示分離進度，持續效果都能選擇要處理的聲部。PRO 內建 Stemd 0.3.0 和 Quality 模型，用於本機離線分離。
 
 內建的 `stemd_roformer` 模型為 Nicolas Saintot 所作，原始模型檔隨 App 提供，採 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授權，限非商業使用。模型的來源與條款見 [Stemd 模型文件](https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer)。
 

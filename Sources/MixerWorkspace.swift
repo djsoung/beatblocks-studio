@@ -77,8 +77,10 @@ private struct MixerChannelStrip: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            MixerInsertButton(name: track.effect?.name, enabled: track.effect?.bypassed == false, label: "音軌效果") {
-                TrackEffectPanel(model: model, trackID: track.id)
+            if BuildEdition.isPro {
+                MixerInsertButton(name: track.effect?.name, enabled: track.effect?.bypassed == false, label: "音軌效果") {
+                    TrackEffectPanel(model: model, trackID: track.id)
+                }
             }
             MixerDJStrip(model: model, track: track, tint: tint)
             MixerGainBank(model: model, trackID: track.id, volume: track.volume, tint: tint,
@@ -131,9 +133,11 @@ private struct MixerOutputStrip: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            MixerInsertButton(name: model.session.masterEffect?.name, enabled: model.session.masterEffect?.bypassed == false,
-                              label: "主輸出外掛") {
-                MasterEffectPanel(model: model)
+            if BuildEdition.isPro {
+                MixerInsertButton(name: model.session.masterEffect?.name, enabled: model.session.masterEffect?.bypassed == false,
+                                  label: "主輸出外掛") {
+                    MasterEffectPanel(model: model)
+                }
             }
             Color.clear.frame(height: MixerDJStrip.height).accessibilityHidden(true)
             MixerGainBank(model: model, trackID: nil, volume: model.session.masterVolume,
