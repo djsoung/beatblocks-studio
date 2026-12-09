@@ -66,6 +66,7 @@ public:
         if (!api) throw std::runtime_error("Stem 執行環境與這個 BeatBlocks 版本不相容。");
         Ort::InitApi(api);
         environment_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_ERROR, "BeatBlocksStem");
+        environment_->DisableTelemetryEvents();
     }
 
     const Ort::Env& environment() const { return *environment_; }

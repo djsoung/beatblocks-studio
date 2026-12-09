@@ -13,7 +13,9 @@ DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使
 | 平台 | PRO | Lite |
 | --- | --- | --- |
 | macOS 1.0.0（Apple Silicon，macOS 14 以上） | [PRO DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0) | [Lite DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0-lite) |
-| Windows 0.1.1 預覽（x64／ARM64） | [PRO Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12) | [Lite Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12-lite) |
+| Windows 0.1.2 預覽（x64／ARM64） | [PRO Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/windows-v0.1.2-preview) | [Lite Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/windows-v0.1.2-lite-preview) |
+
+Windows 首次安裝、操作與版別差異請見 [Windows 使用說明](Windows/README.md)。
 
 打開 DMG，將 App 拖入「應用程式」。Mac 版以本機簽署，尚未取得 Apple 公證。核對下載來源後，請開啟 DMG 內的「首次開啟助手」查看步驟。另可參考 [Apple 支援](https://support.apple.com/zh-tw/102445)。內附的 Stem 模型採 CC BY-NC-SA 4.0 授權，限非商業使用。
 
