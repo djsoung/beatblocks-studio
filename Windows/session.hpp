@@ -3,7 +3,7 @@
 #include "audio.hpp"
 #include "clip_effects.hpp"
 #include "stem_engine.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) && defined(BEATBLOCKS_WINDOWS_PRO)
 #include "vst3.hpp"
 #endif
 #include "json.hpp"
@@ -219,7 +219,7 @@ struct Session {
                 throw std::runtime_error("找不到原始音檔。請從 Mac 選擇攜帶媒體後，搬移整個專案資料夾。");
             auto audio = decode(path);
             session.assets.emplace(id, makeAsset(path, std::move(audio)));
-            if (has(song, "stemPaths") && song["stemPaths"].is_object()) {
+            if (isWindowsPro && has(song, "stemPaths") && song["stemPaths"].is_object()) {
                 StemBank bank;
                 bool complete = true;
                 for (size_t part = 0; part < bank.size(); ++part) {
@@ -254,16 +254,24 @@ struct Session {
         if (has(data, "mastering") || has(data, "masterEffect")) return true;
         if constexpr (!isWindowsPro) {
             if (proMastering().enabled) return true;
+            for (const auto& song : data.at("sources")) {
+                if ((has(song, "wholeSongStemParts") && stemMask(song["wholeSongStemParts"]) != allStemParts) ||
+                    (has(song, "windowsSourceVST") && !flag(song["windowsSourceVST"], "bypassed")) ||
+                    has(song, "windowsSourceFX")) return true;
+            }
         }
         for (const auto& lane : tracks()) {
             if (has(lane, "djMixer")) return true;
-#ifdef _WIN32
+#if defined(_WIN32) && defined(BEATBLOCKS_WINDOWS_PRO)
             if (has(lane, "effect") && !vst3::effectFromJson(lane["effect"]) && !flag(lane["effect"], "bypassed"))
                 return true;
+#else
+            if (!isWindowsPro && has(lane, "effect") && !flag(lane["effect"], "bypassed")) return true;
 #endif
             for (const auto& clip : lane.at("clips")) {
                 if constexpr (!isWindowsPro) {
-                    if ((has(clip, "outPreset") && flag(clip, "outEffectEnabled", true)) ||
+                    if ((has(clip, "stemSelection") && stemMask(clip["stemSelection"]) != allStemParts) ||
+                        (has(clip, "outPreset") && flag(clip, "outEffectEnabled", true)) ||
                         (has(clip, "continuousFX") && flag(clip["continuousFX"], "enabled"))) return true;
                 }
                 if (has(clip, "crossfadeFrom") || (rate(clip) != 1 && flag(clip, "preservePitch", true))) return true;
@@ -368,9 +376,9 @@ struct Session {
                 addProcessedClip(track, whole, song->at("windowsSourceFX"), id, buffers);
                 processed = renderMix({std::move(track)});
             }
+            if (!processed) processed = processedSource(id);
         }
-        if (!processed) processed = processedSource(id);
-#ifdef _WIN32
+#if defined(_WIN32) && defined(BEATBLOCKS_WINDOWS_PRO)
         if (has(*song, "windowsSourceVST")) {
             const auto effect = vst3::effectFromJson(song->at("windowsSourceVST"));
             if (effect && !effect->bypassed) return vst3::process(processed ? *processed : recording->audio, *effect);
@@ -410,9 +418,10 @@ struct Session {
                 if (has(clip, "panPoints") && clip["panPoints"].is_array())
                     for (const auto& point : clip["panPoints"])
                         sample.panPoints.push_back({number(point, "time"), number(point, "pan")});
-                addProcessedClip(part, std::move(sample), clip, id, buffers);
+                if constexpr (isWindowsPro) addProcessedClip(part, std::move(sample), clip, id, buffers);
+                else part.clips.push_back(std::move(sample));
             }
-#ifdef _WIN32
+#if defined(_WIN32) && defined(BEATBLOCKS_WINDOWS_PRO)
             if (audible && has(lane, "effect")) {
                 const auto effect = vst3::effectFromJson(lane["effect"]);
                 if (effect && !effect->bypassed && !part.clips.empty()) {

@@ -21,7 +21,11 @@ ShowInstDetails show
 ShowUninstDetails show
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=1028 "ProductName" "${PRODUCT}"
-VIAddVersionKey /LANG=1028 "FileDescription" "BeatBlocks Studio Windows 預覽版安裝程式"
+!ifdef LITE_EDITION
+    VIAddVersionKey /LANG=1028 "FileDescription" "BeatBlocks Studio Lite Windows 安裝程式"
+!else
+    VIAddVersionKey /LANG=1028 "FileDescription" "BeatBlocks Studio Windows 預覽版安裝程式"
+!endif
 VIAddVersionKey /LANG=1028 "FileVersion" "${VERSION}.0"
 VIAddVersionKey /LANG=1028 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1028 "CompanyName" "DJ Soung"
@@ -59,12 +63,12 @@ Function .onInit
             Abort
         ${EndIf}
     !endif
-    !ifndef PRIVATE_VC_RUNTIME_QA
+    !ifdef REQUIRE_VC_RUNTIME
         Call RequireVCRuntime
     !endif
 FunctionEnd
 
-!ifndef PRIVATE_VC_RUNTIME_QA
+!ifdef REQUIRE_VC_RUNTIME
 Function RequireVCRuntime
     SetRegView 64
     ReadRegDWORD $0 HKLM "${VC_RUNTIME_KEY}" "Installed"
@@ -92,13 +96,23 @@ FunctionEnd
 
 Section "BeatBlocks Studio" Main
     SetOverwrite on
+    !ifdef LITE_EDITION
+        ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+        ${If} $0 == $INSTDIR
+            !include "remove-legacy-lite.nsh"
+        ${EndIf}
+    !endif
     !include "install-files.nsh"
     SetOutPath "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateDirectory "$SMPROGRAMS\${PRODUCT}"
     CreateShortCut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\${APP_EXE}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION} preview"
+    !ifdef LITE_EDITION
+        WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+    !else
+        WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION} preview"
+    !endif
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "DJ Soung"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
