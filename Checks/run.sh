@@ -27,7 +27,7 @@ PLIST
     "$root/Sources/MasteringAnalyzer.swift" "$root/Sources/MasteringAnalysisOptions.swift" "$root/Sources/MP3Export.swift" \
     "$root/Sources/SessionModel.swift" "$root/Sources/SessionPackage.swift" "$root/Sources/ArrangementModel.swift" \
     "$root/Sources/SessionExport.swift" "$root/Sources/TrackEffect.swift" \
-    "$root/Sources/AppText.swift" "$root/Sources/SeratoLibrary.swift" "$root/Sources/TimelineZoom.swift" \
+    "$root/Sources/BeatGridGuideState.swift" "$root/Sources/FirstUseGuideState.swift" "$root/Sources/AppText.swift" "$root/Sources/SeratoLibrary.swift" "$root/Sources/TimelineZoom.swift" \
     "$root/Checks/EngineSmoke.swift" "$root/Checks/ArrangementSmoke.swift" "$root/Checks/SeratoSmoke.swift" \
     "$root/Checks/TimelineGridSmoke.swift" \
     -o "$bundle/Contents/MacOS/BeatBlocksChecks"

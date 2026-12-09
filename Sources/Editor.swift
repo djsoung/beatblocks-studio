@@ -214,6 +214,10 @@ private struct Editor: View {
     @State private var newTrackName = ""
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
     @State private var seenTimingWarnings: Set<UUID> = []
+    @State private var beatGridGuide = BeatGridGuideState()
+    @State private var firstUseGuide = FirstUseGuideState()
+    @AppStorage(FirstUseGuideState.seenPreference) private var seenFirstUseTips = ""
+    @AppStorage(InspectorSection.hiddenPreference) private var hiddenFirstUseSections = ""
     @State private var timingNotice: TimingNotice?
     @State private var visibleRange = TimelineVisibleRange(start: 0, duration: 0)
     @State private var groupOverlapMS = 250.0
@@ -380,7 +384,14 @@ private struct Editor: View {
         let workspaceState = noticeState
         .onChange(of: mode, initial: true) { previous, current in
             model.seedsTimelineOnImport = current != .arrangement
+            if current == .multitrack {
+                beatGridGuide.returnedToMultitrack { model.media($0) != nil }
+            }
             guard previous != current else { return }
+            if current == .source, BuildEdition.isPro, model.selectedSource != nil {
+                firstUseGuide.dismiss(.importSong)
+                presentFirstUse(.calibrateFirstBeat)
+            }
             if model.timelinePlaying,
                (previous == .multitrack && current == .mixer) || (previous == .mixer && current == .multitrack) {
                 return
@@ -397,8 +408,18 @@ private struct Editor: View {
             sourcePlaybackPosition.lastElapsed = nil
             sourceMasteringBypassed = false
         }
+        .onChange(of: model.lastImportedAudioSourceID) { _, sourceID in
+            guard let sourceID else { return }
+            if BuildEdition.isPro { presentFirstUse(.importSong) }
+            else { beatGridGuide.didLoad(sourceID) }
+        }
+        .onChange(of: firstUseContext()) { _, context in
+            advanceFirstUse(in: context)
+        }
         .onChange(of: sourceDJControlsVisible) { _, _ in refreshSourceAudition() }
         .onChange(of: model.documentRevision) { _, _ in
+            beatGridGuide = BeatGridGuideState()
+            firstUseGuide = FirstUseGuideState()
             manualMusicalBPM = nil
             if model.importedAuditionSessionName != nil {
                 mode = .multitrack
@@ -494,7 +515,70 @@ private struct Editor: View {
         }
     }
 
+    private func firstUseContext(checkEightCounts: Bool = false) -> FirstUseGuideContext {
+        guard BuildEdition.isPro, !model.session.sources.isEmpty else {
+            return FirstUseGuideContext(visible: [], ready: false)
+        }
+        var visible: Set<FirstUseTip> = [.importSong]
+        if mode == .source, model.selectedSource != nil { visible.insert(.calibrateFirstBeat) }
+        if mode == .multitrack {
+            if model.selectedClipIDs.count == 1, model.selectedClip != nil {
+                if InspectorSection.stems.isVisible(in: hiddenFirstUseSections) { visible.insert(.stem) }
+                if InspectorSection.continuousEffects.isVisible(in: hiddenFirstUseSections) { visible.insert(.continuousEffects) }
+                if InspectorSection.outEffects.isVisible(in: hiddenFirstUseSections) { visible.insert(.outEffects) }
+            }
+            if (checkEightCounts || firstUseGuide.isTrackingEightCounts),
+               !model.selectedClipIDs.isEmpty,
+               InspectorSection.eightCounts.isVisible(in: hiddenFirstUseSections),
+               !model.selectedEightCountSlices.isEmpty {
+                visible.insert(.eightCounts)
+            }
+        }
+        return FirstUseGuideContext(visible: visible, ready: model.busy == nil)
+    }
+
+    private func presentFirstUse(_ tip: FirstUseTip) {
+        guard BuildEdition.isPro else { return }
+        let seen = FirstUseGuideState.readSeen(seenFirstUseTips)
+        guard !seen.contains(tip) else { return }
+        let context = firstUseContext(checkEightCounts: tip == .eightCounts)
+        if let presented = firstUseGuide.request(tip, in: context, seen: seen) {
+            seenFirstUseTips = FirstUseGuideState.record(presented, in: seenFirstUseTips)
+        }
+    }
+
+    private func advanceFirstUse(in context: FirstUseGuideContext) {
+        guard BuildEdition.isPro else { return }
+        let seen = FirstUseGuideState.readSeen(seenFirstUseTips)
+        if let presented = firstUseGuide.advance(in: context, seen: seen) {
+            seenFirstUseTips = FirstUseGuideState.record(presented, in: seenFirstUseTips)
+        }
+    }
+
+    private func firstUsePresentation(for tip: FirstUseTip) -> FirstUseGuidePresentation? {
+        guard BuildEdition.isPro, firstUseGuide.active == tip else { return nil }
+        return FirstUseGuidePresentation(tip: tip) {
+            firstUseGuide.dismiss(tip)
+            advanceFirstUse(in: firstUseContext())
+        }
+    }
+
     private var topBar: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            topBarActions
+            if firstUseGuide.active == nil, let guide = beatGridGuide.notice, model.busy == nil {
+                BeatGridGuideBanner(notice: guide, close: { beatGridGuide.dismiss() })
+                    .frame(maxWidth: 565)
+                    .padding(.trailing, 152)
+                    .padding(.leading, 18)
+                    .padding(.bottom, 8)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(panelColor)
+    }
+
+    private var topBarActions: some View {
         HStack(spacing: 13) {
             Group {
                 if let productIcon {
@@ -535,7 +619,11 @@ private struct Editor: View {
             .labelsHidden()
             .frame(width: BuildEdition.isPro ? 370 : 250)
             .accessibilityLabel("工作區")
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
+            if let guide = firstUsePresentation(for: .importSong) {
+                FirstUseGuideCard(presentation: guide, pointer: .none)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
             Button("輸出", systemImage: "arrow.up.right", action: model.export)
                 .buttonStyle(EditorButton(primary: true))
                 .disabled(model.session.duration <= 0)
@@ -547,7 +635,6 @@ private struct Editor: View {
         .disabled(model.busy != nil)
         .padding(.horizontal, 18)
         .frame(height: 72)
-        .background(panelColor)
     }
 
     private var workstation: some View {
@@ -677,19 +764,54 @@ private struct Editor: View {
                                 })
     }
 
+
     private var toolBar: some View {
         HStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                timelineEditingTools(compact: false).fixedSize(horizontal: true, vertical: false)
+                timelineEditingTools(compact: true).fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { timelineEditingTools(compact: true) }
+                    .scrollIndicators(.hidden)
+            }
+            beatGridTools.fixedSize()
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                Toggle("疑似跑拍警告", isOn: $timingAlertsEnabled)
+                    .fixedSize()
+                Toggle(isOn: $timingAlertsEnabled) { Image(systemName: "exclamationmark.triangle") }
+                    .accessibilityLabel("疑似跑拍警告")
+                    .fixedSize()
+            }
+            .toggleStyle(.checkbox)
+            .font(.system(size: 11))
+            .help("只提示同一首歌的接點偏移")
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 41)
+        .background(panelColor)
+    }
+
+    private func timelineEditingTools(compact: Bool) -> some View {
+        HStack(spacing: 6) {
             ForEach(TimelineTool.allCases, id: \.self) { choice in
-                Button(AppText.label(choice.title), systemImage: choice.symbol) { tool = choice }
-                    .buttonStyle(EditorButton(primary: tool == choice))
-                    .accessibilityAddTraits(tool == choice ? .isSelected : [])
-                    .help("\(AppText.label(choice.help))  [\(choice.rawValue.uppercased())]")
+                Button { tool = choice } label: {
+                    if compact { Image(systemName: choice.symbol) }
+                    else { Label(AppText.label(choice.title), systemImage: choice.symbol) }
+                }
+                .buttonStyle(EditorButton(primary: tool == choice))
+                .accessibilityLabel(AppText.label(choice.title))
+                .accessibilityAddTraits(tool == choice ? .isSelected : [])
+                .help("\(AppText.label(choice.help))  [\(choice.rawValue.uppercased())]")
             }
             snapButton
-            Button("音量線", systemImage: "chart.xyaxis.line", action: toggleGainLineEditing)
-                .buttonStyle(EditorButton(primary: gainLineVisible))
-                .accessibilityAddTraits(gainLineVisible ? .isSelected : [])
-                .help("\(AppText.label(gainLineVisible && tool == .pointer ? "隱藏音量線" : "顯示並編輯音量線"))  [E]")
+            Button(action: toggleGainLineEditing) {
+                if compact { Image(systemName: "chart.xyaxis.line") }
+                else { Label("音量線", systemImage: "chart.xyaxis.line") }
+            }
+            .buttonStyle(EditorButton(primary: gainLineVisible))
+            .accessibilityLabel("音量線")
+            .accessibilityAddTraits(gainLineVisible ? .isSelected : [])
+            .help("\(AppText.label(gainLineVisible && tool == .pointer ? "隱藏音量線" : "顯示並編輯音量線"))  [E]")
             Button(action: togglePanLineEditing) {
                 Text(verbatim: "LR").monospacedDigit()
             }
@@ -697,20 +819,21 @@ private struct Editor: View {
             .accessibilityLabel("左右聲道平衡線")
             .accessibilityAddTraits(panLineVisible ? .isSelected : [])
             .help(panLineVisible && tool == .pointer ? "隱藏左右聲道平衡線" : "顯示並編輯左右聲道平衡")
-            Button("拍格", systemImage: "metronome.fill", action: toggleMusicalTimeline)
-            .buttonStyle(EditorButton(primary: musicalTimeline))
-            .accessibilityLabel("拍格與自動化模式")
-            .accessibilityAddTraits(musicalTimeline ? .isSelected : [])
-            .help(musicalTimeline ? "切回秒數剪輯" : "切換到拍格與自動化模式")
-            Spacer(minLength: 0)
-            Toggle("疑似跑拍警告", isOn: $timingAlertsEnabled)
-                .toggleStyle(.checkbox)
-                .font(.system(size: 11))
-                .help("只提示同一首歌的接點偏移")
         }
-        .padding(.horizontal, 8)
-        .frame(height: 41)
-        .background(panelColor)
+    }
+
+    private var beatGridTools: some View {
+        HStack(spacing: 6) {
+            Button("拍格", systemImage: "metronome.fill", action: toggleMusicalTimeline)
+                .buttonStyle(EditorButton(primary: musicalTimeline))
+                .accessibilityLabel("拍格與自動化模式")
+                .accessibilityAddTraits(musicalTimeline ? .isSelected : [])
+                .help(AppText.label(BeatGridGuideState.hoverHelp))
+            Button("設定拍格起點", systemImage: "scope", action: model.setSelectedClipBeatGridOrigin)
+                .buttonStyle(EditorButton())
+                .disabled(model.selectedClip == nil || model.busy != nil)
+                .help("以目前播放指針的位置，設定所選方塊的拍格第一拍。")
+        }
     }
 
     private func toggleGainLineEditing() {
@@ -831,7 +954,9 @@ private struct Editor: View {
                                 guard BuildEdition.isPro else { return }
                                 setMasteringScope(.singleSong)
                                 mode = .mastering
-                            })
+                            }, onBeatGridApplied: { sourceID in
+                                beatGridGuide.didApplyGrid(to: sourceID)
+                            }, firstUseCalibrationGuide: firstUsePresentation(for: .calibrateFirstBeat))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             PlaybackMixLevels(meters: model.playbackMeters)
@@ -3001,15 +3126,16 @@ private struct Editor: View {
                         }
                 }
             }
-            InspectorDisclosure(.stems) { stemControls(clip) }
+            guidedInspectorDisclosure(.stems, tip: .stem) { stemControls(clip) }
             if BuildEdition.isPro {
-                InspectorDisclosure(.continuousEffects) {
+                guidedInspectorDisclosure(.continuousEffects, tip: .continuousEffects) {
                     ClipContinuousFXControls(settings: clip.continuousFXSettings) {
+                        presentFirstUse(.continuousEffects)
                         model.setClipContinuousFX($0, on: clip.id)
                     }
                     .id(clip.id)
                 }
-                InspectorDisclosure(.outEffects) { clipOutControls(clip) }
+                guidedInspectorDisclosure(.outEffects, tip: .outEffects) { clipOutControls(clip) }
             }
             InspectorDisclosure(.clipTime) {
                 timeField("來源起點", clip: clip, key: \.start)
@@ -3080,6 +3206,13 @@ private struct Editor: View {
         .disabled(model.busy != nil)
     }
 
+    private func guidedInspectorDisclosure<Content: View>(_ section: InspectorSection, tip: FirstUseTip,
+                                                          @ViewBuilder content: () -> Content) -> some View {
+        InspectorDisclosure(section, guide: firstUsePresentation(for: tip), guideOnHover: tip != .eightCounts,
+                            onGuideInteraction: BuildEdition.isPro ? { presentFirstUse(tip) } : nil,
+                            content: content)
+    }
+
     private func trimToPlayhead(_ clip: TimelineClip, leading: Bool) {
         guard model.playhead > clip.position, model.playhead < clip.finish else { return }
         let time = activeMusicalSnap?.splitTime(model.playhead, in: clip, division: musicalSnapDivision) ?? model.playhead
@@ -3097,11 +3230,17 @@ private struct Editor: View {
                 HStack {
                     Spacer(minLength: 2)
                     if canRestoreOriginal {
-                        Button("回到原曲") { model.restoreOriginalStems(on: clip.id) }
+                        Button("回到原曲") {
+                            presentFirstUse(.stem)
+                            model.restoreOriginalStems(on: clip.id)
+                        }
                     }
                     if !available {
-                        Button("讀取 Stem") { model.prepareStems(for: clip.id) }
-                            .help("在本機分離原曲，供這首歌的各個片段使用。內建模型限非商業使用。")
+                        Button("讀取 Stem") {
+                            presentFirstUse(.stem)
+                            model.prepareStems(for: clip.id)
+                        }
+                        .help("在本機分離原曲，供這首歌的各個片段使用。內建模型限非商業使用。")
                     }
                 }
             }
@@ -3111,6 +3250,7 @@ private struct Editor: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
                 ForEach(StemPart.allCases, id: \.self) { part in
                     Button {
+                        presentFirstUse(.stem)
                         model.toggleStem(part, on: clip.id)
                     } label: {
                         HStack(spacing: 5) {
@@ -3127,7 +3267,10 @@ private struct Editor: View {
                     .accessibilityAddTraits(active.contains(part) ? .isSelected : [])
                     .help(AppText.label(available ? "切換聲部。右鍵可單獨試聽。" : "第一次使用會先分離原曲"))
                     .contextMenu {
-                        Button("只聽\(AppText.label(stemTitle(part)))") { model.isolateStem(part, on: clip.id) }
+                        Button("只聽\(AppText.label(stemTitle(part)))") {
+                            presentFirstUse(.stem)
+                            model.isolateStem(part, on: clip.id)
+                        }
                     }
                 }
             }
@@ -3164,14 +3307,19 @@ private struct Editor: View {
 
     private func clipOutControls(_ clip: TimelineClip) -> some View {
         ClipOutControls(clip: clip, onSelect: {
+            presentFirstUse(.outEffects)
             model.setClipOutPreset($0, on: clip.id, enable: clip.isOutEffectEnabled)
         }, onToggle: {
+            presentFirstUse(.outEffects)
             model.setClipOutEnabled($0, on: clip.id)
         }, onDivision: {
+            presentFirstUse(.outEffects)
             model.setClipOutBeatDivision($0, on: clip.id)
         }, onMix: {
+            presentFirstUse(.outEffects)
             model.setClipOutStrength($0, on: clip.id)
         }, onRoute: {
+            presentFirstUse(.outEffects)
             model.setClipOutEffectRoute($0, on: clip.id)
         })
         .id(clip.id)
@@ -3181,12 +3329,13 @@ private struct Editor: View {
     private func eightCountPicker(_ clip: TimelineClip? = nil) -> some View {
         let slices = model.selectedEightCountSlices
         if !slices.isEmpty {
-            InspectorDisclosure(.eightCounts) {
+            guidedInspectorDisclosure(.eightCounts, tip: .eightCounts) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 29, maximum: 44), spacing: 6)],
                           alignment: .leading, spacing: 6) {
                     ForEach(slices) { slice in
                         let selected = selectedEightCounts.contains(slice.index)
                         Button {
+                            presentFirstUse(.eightCounts)
                             if selected { selectedEightCounts.remove(slice.index) }
                             else { selectedEightCounts.insert(slice.index) }
                         } label: {
@@ -3215,8 +3364,11 @@ private struct Editor: View {
                     }
                 }
                 if let clip, model.eightCountRemainderBoundary(for: clip, slices: model.eightCountSlices(for: clip)) != nil {
-                    Button("切開不足八拍", systemImage: "scissors", action: model.splitEightCountRemainder)
-                        .buttonStyle(EditorButton())
+                    Button("切開不足八拍", systemImage: "scissors") {
+                        presentFirstUse(.eightCounts)
+                        model.splitEightCountRemainder()
+                    }
+                    .buttonStyle(EditorButton())
                 }
             }
             .onChange(of: slices) { _, _ in clearEightCountSelection() }
@@ -3358,28 +3510,65 @@ private struct InspectorSectionMenuOptions: View {
 private struct InspectorDisclosure<Content: View>: View {
     let section: InspectorSection
     let label: LocalizedStringKey
+    let guide: FirstUseGuidePresentation?
+    let guideOnHover: Bool
+    let onGuideInteraction: (() -> Void)?
     let content: Content
     @AppStorage(InspectorSection.hiddenPreference) private var hiddenSections = ""
     @State private var expanded: Bool
 
-    init(_ section: InspectorSection, label: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
+    init(_ section: InspectorSection, label: LocalizedStringKey? = nil, guide: FirstUseGuidePresentation? = nil,
+         guideOnHover: Bool = false, onGuideInteraction: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.section = section
         self.label = label ?? LocalizedStringKey(section.title)
+        self.guide = guide
+        self.guideOnHover = guideOnHover
+        self.onGuideInteraction = onGuideInteraction
         self.content = content()
         _expanded = State(initialValue: section != .clipTime && section != .beatEditing)
     }
 
+    private var expansion: Binding<Bool> {
+        Binding {
+            expanded
+        } set: { value in
+            guard value != expanded else { return }
+            expanded = value
+            onGuideInteraction?()
+        }
+    }
+
     var body: some View {
         if section.isVisible(in: hiddenSections) {
-            DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 7) { content }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 5)
+            DisclosureGroup(isExpanded: expansion) {
+                VStack(alignment: .leading, spacing: 7) {
+                    guideCard
+                    content
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 5)
             } label: {
-                Text(label)
+                let title = Text(label)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(textSoft)
+                if guideOnHover, let onGuideInteraction {
+                    title.onHover { hovering in
+                        if hovering { onGuideInteraction() }
+                    }
+                } else {
+                    title
+                }
             }
+            if !expanded { guideCard }
+        }
+    }
+
+    @ViewBuilder
+    private var guideCard: some View {
+        if let guide {
+            FirstUseGuideCard(presentation: guide, pointer: .above)
+                .frame(maxWidth: 192, alignment: .leading)
+                .environment(\.isEnabled, true)
         }
     }
 }

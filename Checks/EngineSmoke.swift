@@ -1236,10 +1236,14 @@ func checkBatchImport(_ audio: SongAudio, in directory: URL) async throws {
                 "Batch import did not load both songs or imported a repeated path")
     try require(Set(sources.map(\.id)).count == 2 && Set(sources.map(\.duration)) == Set([8, 9]),
                 "The imported songs did not retain their own identities and audio lengths")
+    try require(model.lastImportedAudioSourceID == sources.last?.id,
+                "Importing into the library did not report the last new audio source")
 
     model.importSources([secondURL, aliasURL])
     try await settled(model)
-    try require(model.session.sources.map(\.id) == sources.map(\.id), "Reimport duplicated or replaced existing songs")
+    try require(model.session.sources.map(\.id) == sources.map(\.id)
+                    && model.lastImportedAudioSourceID == sources.last?.id,
+                "Reimport duplicated, replaced or reported existing songs as new")
 
     guard let firstTrack = model.session.tracks.first?.id, let otherTrack = model.session.tracks.dropFirst().first?.id,
           let firstSection = sources[0].segments.first, let secondSection = sources[1].segments.first else {
@@ -1360,6 +1364,8 @@ func checkFirstAudioPlacement(_ audio: SongAudio, in directory: URL) async throw
     try await settled(drop)
     try require(drop.session.tracks[0].clips.first?.position == laterOffset && drop.session.tracks[1].clips.first?.position == 0,
                 "A later Finder drop ignored the requested position or shifted the initial song")
+    try require(drop.lastImportedAudioSourceID == drop.session.sources.last?.id,
+                "Dropping new audio into the timeline did not report its source ID")
     print("First audio: zero for library and Finder, failed-first batch recovery, sequential Finder files and later placement verified")
     try await checkImportRedo(firstURL, in: directory)
 }
@@ -3294,6 +3300,77 @@ func checkSingleSongMasteringMonitor(in directory: URL) async throws {
     print("Single-song mastering monitor: dry and processed signal, rendered-time seek, cache, and scope isolation verified")
 }
 
+private func checkBeatGridGuide() throws {
+    let first = UUID()
+    let other = UUID()
+    var guide = BeatGridGuideState()
+    guard guide.notice == nil else { throw CheckFailure(message: "Beat-grid guide appeared before import") }
+    guide.didLoad(first)
+    guard guide.notice == .calibration(first) else { throw CheckFailure(message: "New song guide did not appear") }
+    guide.dismiss()
+    guide.didLoad(first)
+    guard guide.notice == nil else { throw CheckFailure(message: "Dismissed guide reappeared for the same song") }
+    guide.didLoad(other)
+    guide.didApplyGrid(to: other)
+    guard guide.notice == nil else { throw CheckFailure(message: "Recut guide appeared before returning to multitrack") }
+    guide.returnedToMultitrack { $0 == other }
+    guard guide.notice == .recut(other) else { throw CheckFailure(message: "Recut guide did not appear on return") }
+    guide.dismiss()
+    guide.returnedToMultitrack { _ in true }
+    guard guide.notice == nil else { throw CheckFailure(message: "Recut guide repeated without a new calibration") }
+    guide.didApplyGrid(to: first)
+    guide.returnedToMultitrack { _ in false }
+    guard guide.notice == nil else { throw CheckFailure(message: "Deleted source kept a stale recut guide") }
+}
+
+private func checkFirstUseGuide() throws {
+    let all = Set(FirstUseTip.allCases)
+    let ready = FirstUseGuideContext(visible: all, ready: true)
+    let busy = FirstUseGuideContext(visible: all, ready: false)
+    let noInspector = FirstUseGuideContext(visible: [.importSong, .calibrateFirstBeat], ready: true)
+    var guide = FirstUseGuideState()
+    var storage = "futureTip"
+
+    try require(guide.request(.importSong, in: busy, seen: []) == nil && guide.active == nil,
+                "A first-use tip appeared while the editor was busy")
+    try require(guide.advance(in: ready, seen: []) == .importSong, "Import tip did not appear after loading")
+    storage = FirstUseGuideState.record(.importSong, in: storage)
+    try require(guide.request(.calibrateFirstBeat, in: ready, seen: [.importSong]) == nil,
+                "A second first-use tip replaced the visible tip")
+    try require(guide.request(.calibrateFirstBeat, in: ready, seen: [.importSong]) == nil,
+                "A repeated trigger changed the visible tip")
+    guide.dismiss(.stem)
+    try require(guide.active == .importSong, "A stale close dismissed the wrong tip")
+    guide.dismiss(.importSong)
+    try require(guide.advance(in: ready, seen: [.importSong]) == .calibrateFirstBeat,
+                "Queued calibration tip did not appear")
+    storage = FirstUseGuideState.record(.calibrateFirstBeat, in: storage)
+    guide.dismiss(.calibrateFirstBeat)
+    try require(guide.advance(in: ready, seen: [.importSong, .calibrateFirstBeat]) == nil,
+                "Repeated trigger left a duplicate tip queued")
+
+    try require(guide.request(.eightCounts, in: busy, seen: []) == nil && guide.isTrackingEightCounts,
+                "Busy editor did not retain the eight-count tip request")
+    try require(guide.advance(in: noInspector, seen: []) == nil && !guide.isTrackingEightCounts,
+                "An inspector tip stayed queued after its target disappeared")
+    for tip in [FirstUseTip.eightCounts, .stem, .continuousEffects, .outEffects] {
+        let seen = FirstUseGuideState.readSeen(storage)
+        try require(!seen.contains(tip) && guide.request(tip, in: ready, seen: seen) == tip,
+                    "An unseen inspector tip did not appear")
+        storage = FirstUseGuideState.record(tip, in: storage)
+        guide.dismiss(tip)
+    }
+
+    let restoredSeen = FirstUseGuideState.readSeen(storage)
+    try require(restoredSeen == all && storage.split(separator: ",").contains("futureTip"),
+                "First-use storage lost known or newer tip keys")
+    var reopened = FirstUseGuideState()
+    for tip in FirstUseTip.allCases {
+        try require(reopened.request(tip, in: ready, seen: restoredSeen) == nil,
+                    "A seen tip appeared again after reopening")
+    }
+}
+
 @main
 struct EngineSmoke {
     @MainActor
@@ -3335,6 +3412,9 @@ struct EngineSmoke {
         try checkClipGainEnvelope(in: directory)
         try checkClipPanEnvelope(in: directory)
         try await checkTimelineMusicalGrid(in: directory)
+        print("Checking beat-grid onboarding")
+        try checkBeatGridGuide()
+        try checkFirstUseGuide()
         try await checkPlaybackClock(in: directory)
         try checkClipOutBeatDivisions(in: directory)
         try checkVinylBrake(in: directory)

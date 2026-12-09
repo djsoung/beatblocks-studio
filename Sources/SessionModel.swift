@@ -109,6 +109,8 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     var clipGroup: UUID?
     var mutedSetting: Bool?
     var analyzedRange: AnalyzedClipRange?
+    /// Source-coordinate anchor so the grid follows the clip when it is moved, trimmed, split or stretched.
+    var beatGridOriginSourceTime: Double?
     var rateSetting: Double?
     var pitchLockSetting: Bool?
     var stemSelection: [String]?
@@ -152,6 +154,10 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     }
     var duration: Double { (end - start) / rate }
     var finish: Double { position + duration }
+    fileprivate var manualBeatGridOrigin: Double? {
+        guard let beatGridOriginSourceTime, beatGridOriginSourceTime.isFinite else { return nil }
+        return beatGridOriginSourceTime
+    }
     var audibleStemParts: Set<StemPart> {
         stemSelection.map { Set($0.compactMap(StemPart.init(rawValue:))) } ?? Set(StemPart.allCases)
     }
@@ -190,7 +196,7 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
         case fadeInBend, fadeOutBend, crossfadeBend
         case clipGroup
         case mutedSetting = "muted"
-        case analyzedRange
+        case analyzedRange, beatGridOriginSourceTime
         case outBeatDivision, outEffectRoute, outEffectEnabled, continuousFX
         case outEffectStrengthSetting = "outEffectStrength"
         case rateSetting = "rate"
@@ -627,6 +633,7 @@ final class SessionModel: ObservableObject {
     @Published var trackID: UUID?
     @Published private(set) var clipID: UUID?
     @Published private(set) var selectedClipIDs: Set<UUID> = []
+    @Published private(set) var lastImportedAudioSourceID: UUID?
     @Published var beatSnap = true
     @Published private(set) var file: URL?
     private(set) var importedAuditionSessionName: String?
@@ -711,10 +718,10 @@ final class SessionModel: ObservableObject {
     }
 
     private func timelineMusicalGrid(for clip: TimelineClip) -> TimelineMusicalGrid? {
-        guard let source = media(clip.source), let bpm = source.bpm, clip.rate > 0,
-              source.firstBeat >= 0, source.firstBeat < source.duration else { return nil }
-        let origin = clip.position + (source.firstBeat - clip.start) / clip.rate
-        return TimelineMusicalGrid(bpm: bpm * clip.rate, origin: origin)
+        guard let source = media(clip.source), let bpm = source.bpm else { return nil }
+        let firstBeat = clip.manualBeatGridOrigin ?? source.firstBeat
+        guard clip.manualBeatGridOrigin != nil || (firstBeat >= 0 && firstBeat < source.duration) else { return nil }
+        return TimelineMusicalGrid(bpm: bpm * clip.rate, origin: clip.position + (firstBeat - clip.start) / clip.rate)
     }
 
     var selectedClips: [TimelineClip] { session.tracks.flatMap(\.clips).filter { selectedClipIDs.contains($0.id) } }
@@ -1127,6 +1134,7 @@ final class SessionModel: ObservableObject {
         sourceID = source.id
         select(whole.id, track: track)
         markChanged()
+        if isNewSource { lastImportedAudioSourceID = source.id }
         return (whole, laneIndex)
     }
 
@@ -1381,6 +1389,7 @@ final class SessionModel: ObservableObject {
         // Library-only imports remain available when undoing timeline edits.
         for index in history.indices { history[index].project.sources.append(source) }
         markChanged(affectsAudio: false)
+        lastImportedAudioSourceID = source.id
         return source
     }
 
@@ -1917,9 +1926,14 @@ final class SessionModel: ObservableObject {
                 .filter { $0.id != lane.id }.flatMap(\.clips).first(where: sameSource)
             : nil
         let calibratedPhase = source.flatMap { media -> Double? in
-            guard media.bpm != nil, media.firstBeat.isFinite else { return nil }
-            if let reference { return reference.position + (item.start - reference.start) / item.rate }
-            return (item.start - media.firstBeat) / item.rate
+            let itemOrigin = item.manualBeatGridOrigin ?? media.firstBeat
+            guard media.bpm != nil, itemOrigin.isFinite else { return nil }
+            if let reference {
+                let referenceOrigin = reference.manualBeatGridOrigin ?? media.firstBeat
+                guard referenceOrigin.isFinite else { return nil }
+                return reference.position + (item.start - reference.start + (referenceOrigin - itemOrigin)) / item.rate
+            }
+            return (item.start - itemOrigin) / item.rate
         }
         let origin = calibratedPhase ?? 0
 
@@ -1983,16 +1997,40 @@ final class SessionModel: ObservableObject {
     func toggleSnap() { beatSnap.toggle() }
 
     func firstBeatTime(in clip: TimelineClip) -> Double? {
+        if let manual = clip.manualBeatGridOrigin,
+           manual >= clip.start - 1e-9, manual <= clip.end + 1e-9 {
+            return clip.position + (min(clip.end, max(clip.start, manual)) - clip.start) / clip.rate
+        }
         if let downbeat = firstDownbeat(in: clip) {
             return clip.position + (downbeat - clip.start) / clip.rate
         }
         // A short excision can contain a beat without containing a bar's downbeat.
-        guard let source = media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0,
-              source.firstBeat.isFinite, source.firstBeat >= 0, source.firstBeat < source.duration else { return nil }
+        guard let source = media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0 else { return nil }
+        let manual = clip.manualBeatGridOrigin
+        let origin = manual ?? source.firstBeat
+        guard manual != nil || (origin.isFinite && origin >= 0 && origin < source.duration) else { return nil }
         let interval = 60 / bpm
-        let beat = source.firstBeat + max(0, ceil((clip.start - source.firstBeat - 0.000_000_001) / interval)) * interval
-        guard beat < clip.end - 0.000_000_001 else { return nil }
+        let index = ceil((clip.start - origin - 1e-9) / interval)
+        let beat = origin + (manual == nil ? max(0, index) : index) * interval
+        guard beat.isFinite, beat < clip.end - 1e-9 else { return nil }
         return clip.position + (max(clip.start, beat) - clip.start) / clip.rate
+    }
+
+    func setSelectedClipBeatGridOrigin() {
+        let time = currentTimelineTime
+        guard busy == nil, time.isFinite, let id = clipID,
+              let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == id }) }),
+              let index = session.tracks[lane].clips.firstIndex(where: { $0.id == id }) else { return }
+        let clip = session.tracks[lane].clips[index]
+        // A playhead at a join or before the clip still defines the grid's phase.
+        let anchor = clip.start + (time - clip.position) * clip.rate
+        guard anchor.isFinite else { return }
+        if clip.beatGridOriginSourceTime != anchor {
+            change(label: "設定拍格起點", affectsAudio: false) { project in
+                project.tracks[lane].clips[index].beatGridOriginSourceTime = anchor
+            }
+        }
+        status = "已設定所選方塊的拍格起點"
     }
 
     func updateBeatGrid(_ sourceID: UUID, bpm: Double, firstBeat: Double) {
@@ -2844,10 +2882,11 @@ final class SessionModel: ObservableObject {
     }
 
     private func firstDownbeat(in clip: TimelineClip) -> Double? {
-        guard let source = media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0,
-              source.firstBeat.isFinite, source.firstBeat >= 0, source.firstBeat < source.duration else { return nil }
+        guard let source = media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0 else { return nil }
+        let manual = clip.manualBeatGridOrigin
+        let first = manual ?? source.firstBeat
+        guard manual != nil || (first.isFinite && first >= 0 && first < source.duration) else { return nil }
         let tolerance = 0.000_000_001
-        let first = source.firstBeat
         if first >= clip.start - tolerance, first < clip.end - tolerance { return max(clip.start, first) }
 
         let bar = 240 / bpm
@@ -3034,10 +3073,13 @@ final class SessionModel: ObservableObject {
     private func nearbySourceBeat(at time: Double, in clip: TimelineClip, within bounds: ClosedRange<Double>,
                                   tolerance: Double) -> Double? {
         guard tolerance.isFinite, tolerance > 0, let source = media(clip.source), let bpm = source.bpm,
-              bpm.isFinite, bpm > 0, source.firstBeat.isFinite else { return nil }
+              bpm.isFinite, bpm > 0 else { return nil }
+        let manual = clip.manualBeatGridOrigin
+        let origin = manual ?? source.firstBeat
+        guard origin.isFinite else { return nil }
         let interval = 60 / bpm
-        let beat = source.firstBeat + ((time - source.firstBeat) / interval).rounded() * interval
-        guard beat >= source.firstBeat, bounds.contains(beat),
+        let beat = origin + ((time - origin) / interval).rounded() * interval
+        guard manual != nil || beat >= origin, bounds.contains(beat),
               abs(beat - time) / clip.rate <= min(0.080, tolerance) else { return nil }
         return beat
     }
@@ -3303,13 +3345,15 @@ final class SessionModel: ObservableObject {
     }
 
     private func beatGrid(for clip: TimelineClip) -> (first: Double, interval: Double)? {
-        guard let source = media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0,
-              source.firstBeat.isFinite else { return nil }
+        guard let source = media(clip.source), let bpm = source.bpm, bpm.isFinite, bpm > 0 else { return nil }
+        let manual = clip.manualBeatGridOrigin
+        let origin = manual ?? source.firstBeat
         let interval = 60 / bpm
-        guard interval.isFinite, interval > 0 else { return nil }
+        guard origin.isFinite, interval.isFinite, interval > 0 else { return nil }
+        if let manual, manual >= clip.start, manual < clip.end { return (manual, interval) }
         let tolerance = min(0.070, interval / 4)
-        let phase = max(0, ceil((clip.start - source.firstBeat - tolerance) / interval))
-        return (source.firstBeat + phase * interval, interval)
+        let index = ceil((clip.start - origin - tolerance) / interval)
+        return (origin + (manual == nil ? max(0, index) : index) * interval, interval)
     }
 
     @discardableResult

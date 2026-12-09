@@ -1,5 +1,16 @@
 import SwiftUI
 
+struct FirstUseCalibrationAnchors: PreferenceKey {
+    enum Target: Hashable { case actions, card }
+
+    static let defaultValue: [Target: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [Target: Anchor<CGRect>],
+                       nextValue: () -> [Target: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, next in next }
+    }
+}
+
 struct BeatGridControls: View {
     enum Layout: Equatable { case popover, strip }
 
@@ -13,6 +24,8 @@ struct BeatGridControls: View {
     var firstBeatDraft: Binding<String>? = nil
     var permitsTimelineRecut = true
     var calibrationScale: Double? = nil
+    var onApplied: ((UUID) -> Void)? = nil
+    var highlightsFirstUseActions = false
 
     @State private var tempoText = ""
     @State private var localFirstBeatText = ""
@@ -114,6 +127,18 @@ struct BeatGridControls: View {
                     HStack(spacing: 6) {
                         playheadButton
                         applyButton
+                    }
+                    .anchorPreference(key: FirstUseCalibrationAnchors.self, value: .bounds) {
+                        highlightsFirstUseActions ? [.actions: $0] : [:]
+                    }
+                    .overlay {
+                        if highlightsFirstUseActions {
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(jade.opacity(0.7), lineWidth: 1)
+                                .padding(-3)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
                     HStack(spacing: 6) { analysisButtons }
                 }
@@ -266,6 +291,7 @@ struct BeatGridControls: View {
         if let saved = model.media(source.id), saved.bpm == tempo, saved.firstBeat == firstBeat {
             focusedField = nil
             applied = true
+            onApplied?(source.id)
         }
     }
 

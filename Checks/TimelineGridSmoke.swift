@@ -56,6 +56,7 @@ func checkTimelineMusicalGrid(in directory: URL) async throws {
 
     try await checkMusicalTimelineEdits(grid, in: directory)
     try await checkSelectedClipGrid(in: directory)
+    try await checkClipBeatGridOrigin(in: directory)
     try await checkTrimMagnet(grid, in: directory)
     print("Multitrack musical grid: selected clip tempo and downbeat, 4/4 lines, automation, splits and drop verified")
 }
@@ -230,6 +231,82 @@ private func checkSelectedClipGrid(in directory: URL) async throws {
     try require(next.first?.clip.position == 5 && model.timelineMusicalGrid?.origin == 13.5
                     && model.movePreviewOrigin(a.id)?.clip.position == 14,
                 "Committing a move must update the selected anchor and invalidate the preview plan")
+}
+
+@MainActor
+private func checkClipBeatGridOrigin(in directory: URL) async throws {
+    let source = SourceMedia(path: directory.appendingPathComponent("musical-grid-tone.wav").path,
+                             duration: 4, bpm: 120, firstBeat: 0.25, segments: [], waveform: [])
+    var a = TimelineClip(source: source.id, title: "Selected", start: 1, end: 3, position: 9)
+    a.rate = 1.5
+    let b = TimelineClip(source: source.id, title: "Same source", start: 0, end: 4, position: 17)
+    let track = TrackLane(name: "Clip grid", automatic: false, clips: [a, b])
+    let document = directory.appendingPathComponent("clip-grid-origin.beatblocks")
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    try encoder.encode(MusicSession(sources: [source], tracks: [track])).write(to: document)
+    let model = SessionModel()
+    model.openSession(document)
+    try await settled(model)
+    try require(model.lastImportedAudioSourceID == nil && model.session.tracks[0].clips == [a, b],
+                "Opening an old project must neither invent manual clip origins nor report a new audio import")
+    let originalSource = try encoder.encode(model.session.sources[0])
+    model.seek(9.375)
+    model.setSelectedClipBeatGridOrigin()
+    try require(model.session.tracks[0].clips == [a, b], "No selection must leave the project unchanged")
+
+    model.select(b.id, track: track.id)
+    model.select(a.id, track: track.id, mode: .extend)
+    model.setSelectedClipBeatGridOrigin()
+    var expected = a
+    expected.beatGridOriginSourceTime = 1.5625
+    try require(model.timelineMusicalGrid == TimelineMusicalGrid(bpm: 180, origin: 9.375)
+                    && model.firstBeatTime(in: expected) == 9.375 && model.playhead == 9.375,
+                "Setting the clip origin must use the exact timeline playhead and keep the current BPM")
+    let savedSource = try encoder.encode(model.session.sources[0])
+    try require(model.session.tracks[0].clips == [expected, b]
+                    && originalSource == savedSource,
+                "Setting an origin must change only the primary clip's grid metadata")
+
+    model.select(b.id, track: track.id)
+    try require(model.timelineMusicalGrid?.origin == 17.25,
+                "A second clip from the same source inherited the first clip's grid change")
+    model.select(a.id, track: track.id)
+    try require(model.timelineMusicalGrid?.origin == 9.375, "Reselecting the clip lost its origin")
+    model.undo()
+    try require(model.selectedClip?.beatGridOriginSourceTime == nil && model.timelineMusicalGrid?.origin == 8.5,
+                "Undo did not recover the original source grid")
+    model.redo()
+    try require(model.timelineMusicalGrid?.origin == 9.375, "Redo did not recover the manual origin")
+
+    model.move(a.id, to: track.id, at: 12, snapTolerance: 0)
+    try require(model.timelineMusicalGrid?.origin == 12.375, "Moving the clip left its grid behind")
+    model.trimClip(a.id, leading: true, sourceTime: 1.75, preservePlacement: true)
+    guard let trimmed = model.selectedClip, let visibleBeat = model.firstBeatTime(in: trimmed),
+          let keptOrigin = model.timelineMusicalGrid?.origin else {
+        throw CheckFailure(message: "Trimming past the origin lost the selected clip's usable grid")
+    }
+    try require(trimmed.beatGridOriginSourceTime == 1.5625 && abs(keptOrigin - 12.375) < 1e-9
+                    && (trimmed.position...trimmed.finish).contains(visibleBeat),
+                "Trimming past the manual origin must keep the phase and expose a beat still inside the clip")
+
+    model.seek(trimmed.finish)
+    model.setSelectedClipBeatGridOrigin()
+    try require(abs((model.timelineMusicalGrid?.origin ?? 0) - trimmed.finish) < 1e-9
+                    && abs((model.selectedClip?.beatGridOriginSourceTime ?? 0) - trimmed.end) < 1e-9,
+                "Setting the grid at a clip join did not keep the exact playhead")
+    model.save()
+    guard let saved = model.file, model.error == nil else {
+        throw CheckFailure(message: "Could not save the manual clip grid")
+    }
+    let reopened = SessionModel()
+    reopened.openSession(saved)
+    try await settled(reopened)
+    reopened.select(a.id, track: track.id)
+    try require(reopened.lastImportedAudioSourceID == nil && reopened.timelineMusicalGrid?.bpm == 180
+                    && abs((reopened.timelineMusicalGrid?.origin ?? 0) - trimmed.finish) < 1e-9
+                    && reopened.session.tracks[0].clips[1].beatGridOriginSourceTime == nil,
+                "The manual origin did not round-trip in the saved Session independently of other clips")
 }
 
 @MainActor

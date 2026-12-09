@@ -862,3 +862,21 @@
 "連結 Audition 原始音檔" = "Relink Audition Source Audio";
 "請選擇「%@」的原始音檔。" = "Choose the original audio for “%@”.";
 "已轉換 Audition 專案「%@」，請儲存為 BeatBlocks Session。" = "Audition project “%@” converted. Save it as a BeatBlocks session.";
+
+"拍格線沒有對到拍點？" = "Does the beat grid miss the beat?";
+"如果你聽到的拍點跟畫面上的格線對不起來，請先到『單曲』頁面試聽，找到音樂真正的第一拍。把播放指針停在那一拍，按『校準第一拍』，再按『套用拍格』。套用後，可以再播放一小段，確認格線有沒有對上你聽到的拍點。第一拍不一定是音檔一開始的位置，請以實際聽到的拍點為準。" = "If the grid lines do not match what you hear, open Waveform and listen for the first beat. Stop the playhead on that beat, click Calibrate First Beat, then click Apply Grid. Play a short section to check that the grid lines up. The first beat may come after the audio starts.";
+"拍格已更新，可以用新拍格重新切段" = "Beat grid updated. You can recut with the new grid.";
+"如果你已經切過這首歌，可以直接按『重新分析並切割』，讓系統依新的拍格重新切段。想把歌曲恢復成一整段再從頭剪，就先按『還原成整首』，再重新切割。" = "If you already split this song, click Reanalyze and Recut to recut with the new grid. To start over from a single clip, click Restore Full Song, then split it again.";
+"剪同一首歌、把前後兩段接起來時，若怕切點落在兩拍之間，可以開啟『拍格』，讓剪切點和接段位置對齊拍點。接好後建議從接點前一小段開始試聽，確認節奏接得順。" = "When joining two sections of the same song, turn on Beat Grid to align cuts and joins with the beats. Play from just before the join to check the rhythm.";
+"關閉拍格提示" = "Close beat grid tip";
+"設定拍格起點" = "Set Beat Grid Start";
+"以目前播放指針的位置，設定所選方塊的拍格第一拍。" = "Set the selected clip’s first beat to the current playhead position.";
+"已設定所選方塊的拍格起點" = "Beat grid start set for the selected clip.";
+
+"如果拍子不準，請到「單曲」做調整。" = "If the beat grid is off, adjust it in Waveform.";
+"請把播放指針移到歌曲的第一拍，先按「校準第一拍」，再按「套用拍格」，讓格線對齊拍點。" = "Move the playhead to the song’s first beat. Click Calibrate First Beat, then Apply Grid to line up the grid with the beats.";
+"選取你想保留的八拍段落，再按「保留所選」。未選取的段落會從編輯結果中移除，保留的段落會依原本順序自動接起來。原始歌曲不會被刪除。" = "Select the eight-count sections you want, then click Keep Selected. Unselected sections are removed from the edit. The kept sections join in their original order. Your original song is preserved.";
+"選取方塊後，可以在這裡挑選這個方塊要保留的聲音。" = "After selecting a clip, choose which parts of its audio to keep here.";
+"在這裡選擇要套用在這個方塊播放期間的效果。" = "Choose an effect to apply while this clip plays.";
+"在這裡選擇方塊結尾的效果，用來收尾或接到下一段。" = "Choose an effect for the end of this clip to finish it or lead into the next clip.";
+"關閉首次操作提示" = "Close first-use tip";

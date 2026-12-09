@@ -26,6 +26,8 @@ struct SourceWorkspace: View {
     let onOriginal: (Bool) -> Void
     let onDJChange: (SourceAuditionSettings) -> Void
     let onOpenMastering: () -> Void
+    var onBeatGridApplied: ((UUID) -> Void)? = nil
+    var firstUseCalibrationGuide: FirstUseGuidePresentation? = nil
 
     @State private var zoom: Double?
     @State private var viewportFocus: TimelineFocus?
@@ -37,6 +39,7 @@ struct SourceWorkspace: View {
     @State private var stemsOpen = true
     @State private var continuousFXOpen = true
     @State private var inlineToolToReveal: InlineTool?
+    @State private var showsCalibrationFromGuide = false
     @State private var insertEffectOpen = false
     @State private var firstBeatDraft: (sourceID: UUID, text: String)?
     @State private var firstBeatDragOrigin: Double?
@@ -52,6 +55,13 @@ struct SourceWorkspace: View {
     private let jade = BeatBlocksPalette.cue
     private let tileWidth: Double = 768
     private let rulerHeight: Double = 34
+    private var calibrationGuide: FirstUseGuidePresentation? {
+        BuildEdition.isPro ? firstUseCalibrationGuide : nil
+    }
+
+    private var beatGridControlsVisible: Bool {
+        showBeatGridControls || showsCalibrationFromGuide || calibrationGuide != nil
+    }
 
     var body: some View {
         Group {
@@ -65,11 +75,36 @@ struct SourceWorkspace: View {
                             .frame(height: 43)
                         Divider()
                         toolRail(for: source, scale: scale)
+                        if let calibrationGuide {
+                            FirstUseGuideCard(presentation: calibrationGuide, pointer: .none)
+                                .frame(maxWidth: 535)
+                                .anchorPreference(key: FirstUseCalibrationAnchors.self, value: .bounds) {
+                                    [.card: $0]
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity)
+                                .background(panel)
+                        }
                         Divider()
                         GeometryReader { plot in
                             waveform(for: source, in: plot.size, scale: scale, limits: limits)
                         }
                         transportBar { zoomControls(for: source, scale: scale, limits: limits) }
+                    }
+                    .overlayPreferenceValue(FirstUseCalibrationAnchors.self) { anchors in
+                        if let actions = anchors[.actions], let card = anchors[.card] {
+                            GeometryReader { geometry in
+                                let cardBounds = geometry[card]
+                                let x = min(cardBounds.maxX - 9, max(cardBounds.minX + 9, geometry[actions].midX))
+                                Image(systemName: "arrowtriangle.up.fill")
+                                    .font(.system(size: 7, weight: .semibold))
+                                    .foregroundStyle(jade)
+                                    .position(x: x, y: cardBounds.minY - 3)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
                     }
                     .onChange(of: zoomRequest?.id) { _, _ in
                         if let zoomRequest {
@@ -109,7 +144,10 @@ struct SourceWorkspace: View {
             reveal(TimelineFocus(time: 0))
         }
         .onChange(of: model.selectedSource?.wholeSongStemParts) { _, _ in stemDraft = nil }
-        .onChange(of: showBeatGridControls) { _, visible in
+        .onChange(of: calibrationGuide != nil, initial: true) { _, showing in
+            if showing, !showBeatGridControls { showsCalibrationFromGuide = true }
+        }
+        .onChange(of: beatGridControlsVisible) { _, visible in
             if !visible { firstBeatDraft = nil }
         }
     }
@@ -156,7 +194,7 @@ struct SourceWorkspace: View {
     private func toolRail(for source: SourceMedia, scale: Double) -> some View {
         let progress = model.stemProgress.flatMap { $0.sourceID == source.id ? $0 : nil }
         let showsContinuousFX = BuildEdition.isPro && continuousFXOpen
-        let toolRowHeight: CGFloat = showBeatGridControls || showsContinuousFX ? 77 : 64
+        let toolRowHeight: CGFloat = beatGridControlsVisible || showsContinuousFX ? 77 : 64
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 sourceActions(for: source, progress: progress)
@@ -173,27 +211,28 @@ struct SourceWorkspace: View {
                 }
             }
             .frame(height: showDJControls ? 77 : 42)
-            if showBeatGridControls || stemsOpen || showsContinuousFX {
+            if beatGridControlsVisible || stemsOpen || showsContinuousFX {
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
                         HStack(spacing: 0) {
-                            if showBeatGridControls {
+                            if beatGridControlsVisible {
                                 BeatGridControls(model: model, source: source, sourceCursor: cursor, layout: .strip,
                                                  firstBeatDraft: firstBeatInput(for: source),
-                                                 calibrationScale: scale)
+                                                 calibrationScale: scale, onApplied: onBeatGridApplied,
+                                                 highlightsFirstUseActions: calibrationGuide != nil)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(source.id)
                                     .id(InlineTool.beatGrid)
                             }
                             if stemsOpen {
-                                if showBeatGridControls { toolRailDivider }
+                                if beatGridControlsVisible { toolRailDivider }
                                 stemStrip(for: source, progress: progress)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(InlineTool.stems)
                             }
                             if showsContinuousFX {
-                                if showBeatGridControls || stemsOpen { toolRailDivider }
+                                if beatGridControlsVisible || stemsOpen { toolRailDivider }
                                 continuousFXStrip
                                     .id(InlineTool.continuousFX)
                             }
@@ -206,6 +245,12 @@ struct SourceWorkspace: View {
                         await Task.yield()
                         guard !Task.isCancelled else { return }
                         proxy.scrollTo(inlineToolToReveal, anchor: .leading)
+                    }
+                    .task(id: calibrationGuide != nil) {
+                        guard calibrationGuide != nil else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(InlineTool.beatGrid, anchor: .leading)
                     }
                 }
                 .frame(height: toolRowHeight)
@@ -230,6 +275,20 @@ struct SourceWorkspace: View {
         .padding(.horizontal, 10)
         .fixedSize(horizontal: true, vertical: false)
         .disabled(model.busy != nil)
+    }
+
+    private func toggleBeatGridControls() {
+        if beatGridControlsVisible {
+            calibrationGuide?.dismiss()
+            showsCalibrationFromGuide = false
+            if showBeatGridControls {
+                toggleInline(.beatGrid, open: $showBeatGridControls)
+            } else if inlineToolToReveal == .beatGrid {
+                inlineToolToReveal = nil
+            }
+        } else {
+            toggleInline(.beatGrid, open: $showBeatGridControls)
+        }
     }
 
     private func toggleInline(_ tool: InlineTool, open: Binding<Bool>) {
@@ -260,12 +319,10 @@ struct SourceWorkspace: View {
 
     private func sourceActions(for source: SourceMedia, progress: StemPreparationProgress?) -> some View {
         HStack(spacing: 5) {
-            Button("拍格校正", systemImage: "metronome") {
-                toggleInline(.beatGrid, open: $showBeatGridControls)
-            }
-            .buttonStyle(EditorButton(primary: showBeatGridControls))
-            .accessibilityAddTraits(showBeatGridControls ? .isSelected : [])
-            .help("在波形上方顯示或隱藏拍格校正")
+            Button("拍格校正", systemImage: "metronome", action: toggleBeatGridControls)
+                .buttonStyle(EditorButton(primary: beatGridControlsVisible))
+                .accessibilityAddTraits(beatGridControlsVisible ? .isSelected : [])
+                .help("在波形上方顯示或隱藏拍格校正")
             Button { toggleInline(.stems, open: $stemsOpen) } label: {
                 if progress != nil {
                     HStack(spacing: 5) {
@@ -489,7 +546,7 @@ struct SourceWorkspace: View {
         let tiles = SourceWaveformViewport.displayedTiles(documentWidth: width, viewportWidth: viewport.width,
             tileWidth: tileWidth, scale: scale, measured: visible,
             focus: wheelFocus?.scale == scale ? wheelFocus : (focusPending ? viewportFocus : nil))
-        let firstBeat = showBeatGridControls
+        let firstBeat = beatGridControlsVisible
             ? SourceFirstBeatCalibration.time(from: firstBeatInput(for: source).wrappedValue, in: source) ?? source.firstBeat
             : source.firstBeat
         let markers = (source.sourceMarkers ?? []).filter { marker in
@@ -543,7 +600,14 @@ struct SourceWorkspace: View {
                     Rectangle().fill(jade)
                         .frame(width: 1.5, height: height)
                         .overlay(alignment: .top) {
-                            Rectangle().fill(jade).frame(width: 7, height: 5)
+                            if calibrationGuide != nil {
+                                Image(systemName: "arrowtriangle.down.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(jade)
+                                    .fixedSize()
+                            } else {
+                                Rectangle().fill(jade).frame(width: 7, height: 5)
+                            }
                         }
                         .offset(x: playhead * scale)
                 }
@@ -551,7 +615,7 @@ struct SourceWorkspace: View {
                 .accessibilityHidden(true)
             }
             .overlay(alignment: .topLeading) {
-                if showBeatGridControls, firstBeat.isFinite {
+                if beatGridControlsVisible, firstBeat.isFinite {
                     calibrationLine(for: source, at: firstBeat, scale: scale, height: height)
                 }
             }

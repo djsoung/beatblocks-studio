@@ -16,7 +16,7 @@
     main { width: min(100% - 2rem, 46rem); margin: 2.5rem auto; }
     header { display: flex; gap: 1rem; align-items: center; margin-bottom: 1.4rem; }
     header img { width: 4rem; height: 4rem; object-fit: contain; }
-    h1, h2, p { margin: 0; }
+    h1, h2, h3, p { margin: 0; }
     h1 { font-size: clamp(1.65rem, 5vw, 2.3rem); line-height: 1.25; }
     h2 { font-size: 1.15rem; margin-bottom: .55rem; }
     header p, .requirements, figure figcaption { color: #435a69; }
@@ -54,6 +54,161 @@
       overflow-wrap: anywhere;
       user-select: all;
     }
+    .terminal-steps {
+      list-style: none;
+      counter-reset: terminal-step;
+      margin-top: 1rem;
+      padding: 0;
+    }
+    .terminal-steps > li {
+      counter-increment: terminal-step;
+      position: relative;
+      min-width: 0;
+      margin: 0;
+      padding: 1rem 0 1rem 2.5rem;
+      border-top: 1px solid #d7e4e8;
+    }
+    .terminal-steps > li:last-child { padding-bottom: 0; }
+    .terminal-steps > li::before {
+      content: counter(terminal-step);
+      position: absolute;
+      inset: .95rem auto auto 0;
+      display: grid;
+      place-items: center;
+      width: 1.75rem;
+      height: 1.75rem;
+      border-radius: .5rem;
+      background: #d8eee8;
+      color: #174e46;
+      font-weight: 750;
+    }
+    .terminal-steps h3 { font-size: 1.05rem; margin-bottom: .35rem; }
+    .terminal-steps p { font-size: .95rem; }
+    kbd {
+      display: inline-block;
+      padding: .05em .35em;
+      color: #173247;
+      background: #f0f5f7;
+      border: 1px solid #c5d7df;
+      border-radius: .24rem;
+      font: 600 .83em/1.55 -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
+      white-space: nowrap;
+    }
+    .launch-illustration {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: .7rem;
+      width: fit-content;
+      max-width: 100%;
+      margin: .65rem 0 .5rem;
+      padding: .65rem .85rem;
+      background: #f0f7f6;
+      border: 1px solid #d4e7e4;
+      border-radius: .65rem;
+      font-size: .9rem;
+      font-weight: 650;
+    }
+    .spotlight-field {
+      display: flex;
+      align-items: center;
+      gap: .55rem;
+      padding: .3rem .65rem;
+      min-width: min(100%, 12rem);
+      background: #fff;
+      border: 1px solid #c5d7df;
+      border-radius: .4rem;
+    }
+    .search-icon {
+      position: relative;
+      width: .68rem;
+      height: .68rem;
+      border: 1.5px solid currentColor;
+      border-radius: 50%;
+      color: #306276;
+      flex: none;
+    }
+    .search-icon::after {
+      content: "";
+      position: absolute;
+      width: .32rem;
+      height: 1.5px;
+      border-radius: 2px;
+      background: currentColor;
+      top: .58rem;
+      left: .49rem;
+      transform: rotate(45deg);
+    }
+    .terminal-icon {
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+      width: 2.05rem;
+      height: 1.65rem;
+      color: #c7f8d8;
+      background: #182c38;
+      border-radius: .35rem;
+      font: 700 .8rem/1 ui-monospace, Menlo, monospace;
+    }
+    .terminal-window {
+      margin: .65rem 0 .5rem;
+      background: #142631;
+      color: #e4f5f2;
+      border-radius: .68rem;
+      overflow: hidden;
+    }
+    .terminal-caption {
+      display: flex;
+      align-items: center;
+      gap: .45rem;
+      padding: .4rem .75rem;
+      background: #233b49;
+      font-size: .8rem;
+      font-weight: 650;
+    }
+    .terminal-window .terminal-command, .password-preview {
+      margin: 0;
+      padding: .75rem;
+      color: #edf9f8;
+      background: transparent;
+      font: .85rem/1.65 ui-monospace, Menlo, monospace;
+    }
+    .terminal-window .terminal-command code { font: inherit; }
+    .password-caret {
+      display: inline-block;
+      width: .5em;
+      height: 1em;
+      background: #a1c8c1;
+      vertical-align: -.15em;
+    }
+    .copy-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: .3rem .75rem;
+      margin: .65rem 0 0;
+      color: #435a69;
+      font-size: .84rem;
+    }
+    .copy-actions button {
+      padding: .32rem .65rem;
+      color: #145e56;
+      background: #eef7f4;
+      border: 1px solid #accbc6;
+      border-radius: .38rem;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .copy-actions button:focus-visible { outline: 2px solid #145e56; outline-offset: 2px; }
+    .launch-illustration img { width: 2.1rem; height: 2.1rem; object-fit: contain; }
+    .launch-illustration .folder { width: 1.75rem; height: 1.25rem; margin: .25rem 0 0; font-size: .7rem; }
+    .launch-illustration .folder::before { width: .66rem; height: .23rem; top: -.25rem; }
+    .launch-arrow { color: #145e56; }
+    @media (max-width: 35rem) {
+      .terminal-steps > li { padding-left: 0; }
+      .terminal-steps h3 { padding-inline-start: 2.3rem; min-height: 1.65rem; }
+    }
   </style>
 </head>
 <body>
@@ -88,9 +243,48 @@
     </section>
     <section aria-labelledby="terminal">
       <h2 id="terminal">用終端機開啟已安裝的 App</h2>
-      <p>確認 DMG 來源後，先把 App 拖到「應用程式」。如果還是無法開啟，在「終端機」貼上下面整行並按 Return。</p>
-      <pre class="terminal-command"><code>{{QUARANTINE_COMMAND}}</code></pre>
-      <p>若顯示密碼提示，輸入 Mac 的管理員密碼。完成後回到「應用程式」，再開啟 {{APP}}。</p>
+      <p>先確認 DMG 來源，並把 App 拖進「應用程式」。如果還是無法開啟，再照下面操作。</p>
+      <ol class="terminal-steps" role="list">
+        <li>
+          <h3>開啟「終端機」</h3>
+          <div class="launch-illustration" aria-hidden="true">
+            <span><kbd>⌘</kbd> + <kbd>空白鍵</kbd></span>
+            <span class="launch-arrow">→</span>
+            <span class="spotlight-field"><span class="search-icon"></span>終端機</span>
+            <span class="terminal-icon">&gt;_</span>
+          </div>
+          <p>按 <kbd>⌘</kbd> + <kbd>空白鍵</kbd> 開啟 Spotlight，輸入「終端機」，再按 <kbd>Return</kbd>。</p>
+        </li>
+        <li>
+          <h3>貼上整行指令</h3>
+          <div class="terminal-window">
+            <div class="terminal-caption" aria-hidden="true"><span class="terminal-icon">&gt;_</span>終端機</div>
+            <pre class="terminal-command"><code id="launch-command">{{QUARANTINE_COMMAND}}</code></pre>
+          </div>
+          <div class="copy-actions">
+            <button type="button" id="copy-launch-command" hidden>複製指令</button>
+            <span id="copy-launch-status" role="status"></span>
+          </div>
+          <p>複製上方整行，切到終端機按 <kbd>⌘</kbd> + <kbd>V</kbd> 貼上，再按 <kbd>Return</kbd>。</p>
+        </li>
+        <li>
+          <h3>如果看到 Password，輸入密碼</h3>
+          <div class="terminal-window" aria-hidden="true">
+            <div class="password-preview">Password: <span class="password-caret"></span></div>
+          </div>
+          <p>輸入 Mac 管理員密碼，再按 <kbd>Return</kbd>。輸入時畫面不會顯示字元或圓點。</p>
+        </li>
+        <li>
+          <h3>回到「應用程式」開啟 App</h3>
+          <div class="launch-illustration" aria-hidden="true">
+            <span class="folder">A</span>應用程式
+            <span class="launch-arrow">→</span>
+            <img src="data:image/png;base64,{{ICON}}" alt="">
+            <span>{{APP}}</span>
+          </div>
+          <p>到 Finder 的「應用程式」，連點兩下 {{APP}}。</p>
+        </li>
+      </ol>
     </section>
     <section aria-labelledby="bundled">
       <h2 id="bundled">已隨 App 安裝</h2>
@@ -104,12 +298,31 @@
         <li>After copying, open {{APP}} from Applications. Then eject the disk image.</li>
       </ol>
       <p>This locally signed build is not notarized. If macOS displays a warning, verify the download source and consult the <a href="https://support.apple.com/en-us/102445">Apple first-launch guide</a>.</p>
-      <p>After verifying the download source and copying the app into Applications, you can also paste this command into Terminal if the app still will not open.</p>
+      <p>After verifying the download source and copying the app into Applications, press <kbd>⌘</kbd> + <kbd>Space</kbd>, search for Terminal, and press <kbd>Return</kbd>. Paste the entire command in Terminal with <kbd>⌘</kbd> + <kbd>V</kbd>, then press <kbd>Return</kbd>.</p>
       <pre class="terminal-command"><code>{{QUARANTINE_COMMAND}}</code></pre>
-      <p>Enter the Mac administrator password if prompted, then open {{APP}} from Applications.</p>
+      <p>Enter the Mac administrator password if prompted, then press <kbd>Return</kbd>. No characters or dots will appear as you type. Double-click {{APP}} in Finder’s Applications folder.</p>
       <p>Offline stem separation, its model, the included effects, the VST3 host, and MP3 export are bundled. Install any third-party AU or VST3 plug-ins you want to use separately.</p>
       <p>Requires an Apple silicon Mac with macOS 14 or later.</p>
     </details>
   </main>
+  <script>
+    const command = document.getElementById("launch-command");
+    const copyButton = document.getElementById("copy-launch-command");
+    const copyStatus = document.getElementById("copy-launch-status");
+    copyButton.hidden = false;
+    copyButton.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        copyStatus.textContent = "已複製";
+      } catch {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copyStatus.textContent = "已選取整行，請按 ⌘ + C 複製。";
+      }
+    });
+  </script>
 </body>
 </html>
