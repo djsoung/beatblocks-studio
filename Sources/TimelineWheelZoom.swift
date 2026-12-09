@@ -1,6 +1,42 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class TimelineFrameUpdates {
+    private static let interval = 1.0 / 60
+    private var lastUpdate = -Double.infinity
+    private var scheduledUpdate: Timer?
+    private var pending: (() -> Void)?
+
+    func submit(_ update: @escaping () -> Void) {
+        pending = update
+        guard scheduledUpdate == nil else { return }
+        let earliest = lastUpdate + Self.interval
+        let wait = max(0.001, earliest - ProcessInfo.processInfo.systemUptime)
+        let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flush() }
+        }
+        // AppKit can enter a nested event-tracking loop while a slider is held.
+        scheduledUpdate = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func flush() {
+        scheduledUpdate?.invalidate()
+        scheduledUpdate = nil
+        guard let update = pending else { return }
+        pending = nil
+        lastUpdate = ProcessInfo.processInfo.systemUptime
+        update()
+    }
+
+    func cancel() {
+        scheduledUpdate?.invalidate()
+        scheduledUpdate = nil
+        pending = nil
+    }
+}
+
 struct TimelineFocus {
     let id = UUID()
     let time: Double
@@ -126,6 +162,8 @@ private final class TrackHeightWheelView: NSView {
     var height: Binding<Double>?
     var limits = TimelineZoom.trackHeightLimits
     private var monitor: Any?
+    private let updates = TimelineFrameUpdates()
+    private var pendingHeight: Double?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -142,6 +180,8 @@ private final class TrackHeightWheelView: NSView {
     func stopMonitoring() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        pendingHeight = nil
+        updates.cancel()
     }
 
     deinit {
@@ -165,9 +205,22 @@ private final class TrackHeightWheelView: NSView {
               abs(delta) > abs(event.scrollingDeltaX) else { return event }
         guard event.momentumPhase.isEmpty else { return nil }
         let amount = event.hasPreciseScrollingDeltas ? delta * 0.6 : delta * 6
-        let proposed = min(limits.upperBound, max(limits.lowerBound, height.wrappedValue + amount))
-        if proposed != height.wrappedValue { height.wrappedValue = proposed }
+        let current = pendingHeight ?? height.wrappedValue
+        let proposed = min(limits.upperBound, max(limits.lowerBound, current + amount))
+        if proposed != current {
+            pendingHeight = proposed
+            updates.submit { [weak self] in self?.applyPendingHeight() }
+        }
         return nil
+    }
+
+    private func applyPendingHeight() {
+        guard let proposed = pendingHeight, let height else { return }
+        pendingHeight = nil
+        guard proposed != height.wrappedValue else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { height.wrappedValue = proposed }
     }
 }
 
@@ -220,6 +273,12 @@ private final class TimelineWheelView: NSView {
         var retries = 0
     }
 
+    private struct WheelChange {
+        let scroll: NSScrollView
+        let placement: Placement
+        let viewportWidth: Double
+    }
+
     private enum ScrollAxis { case horizontal, vertical }
 
     var scale: Binding<Double>?
@@ -227,6 +286,8 @@ private final class TimelineWheelView: NSView {
     var documentWidth: ((Double) -> Double)?
     var onZoom: ((TimelineFocus) -> Void)?
     private var monitor: Any?
+    private let zoomUpdates = TimelineFrameUpdates()
+    private var pendingWheelChange: WheelChange?
     private var placement: Placement?
     private weak var placementScroll: NSScrollView?
     private var placingViewport = false
@@ -250,6 +311,8 @@ private final class TimelineWheelView: NSView {
     func reveal(_ focus: TimelineFocus?) {
         guard let focus, lastFocus != focus.id, focus.time.isFinite else { return }
         lastFocus = focus.id
+        zoomUpdates.cancel()
+        pendingWheelChange = nil
         placementScroll = nil
         placement = Placement(position: .focus(focus), scale: focus.scale)
         placeReadyZoom()
@@ -287,6 +350,8 @@ private final class TimelineWheelView: NSView {
     private func resetMonitoring() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        zoomUpdates.cancel()
+        pendingWheelChange = nil
         placementScroll = nil
         wheelAxis = nil
         suppressMomentum = false
@@ -365,7 +430,10 @@ private final class TimelineWheelView: NSView {
         let viewportWidth = Double(clip.bounds.width)
         guard viewportWidth > 0 else { return }
         let viewportX = Double(clip.convert(windowPoint, from: nil).x - clip.bounds.minX)
-        let previous = placementScroll === scroll || placementScroll == nil ? placement : nil
+        let pending = pendingWheelChange.flatMap { $0.scroll === scroll ? $0.placement : nil }
+        let active = placementScroll === scroll || placementScroll == nil ? placement : nil
+        // Accumulate each event against its own pointer and the predicted document origin.
+        let previous = pending ?? active
         let currentScale = previous?.scale ?? scale.wrappedValue
         guard currentScale.isFinite, currentScale > 0 else { return }
         let nextScale = min(limits.upperBound, max(limits.lowerBound, currentScale * factor))
@@ -375,13 +443,24 @@ private final class TimelineWheelView: NSView {
             ?? Double(clip.bounds.minX - document.frame.minX)
         let clampedX = min(max(0, currentWidth - viewportWidth), max(0, startingX))
         let focusTime = max(0, (clampedX + viewportX) / currentScale)
-        placement = Placement(position: .pointer(time: focusTime, viewportX: viewportX), scale: nextScale)
-        placementScroll = scroll
+        let placement = Placement(position: .pointer(time: focusTime, viewportX: viewportX), scale: nextScale)
+        pendingWheelChange = WheelChange(scroll: scroll, placement: placement, viewportWidth: viewportWidth)
+        zoomUpdates.submit { [weak self] in self?.applyWheelZoom() }
+    }
+
+    private func applyWheelZoom() {
+        guard let change = pendingWheelChange else { return }
+        pendingWheelChange = nil
+        guard let window, change.scroll.window === window, let scale,
+              let nextScale = change.placement.scale,
+              case let .pointer(focusTime, viewportX) = change.placement.position else { return }
+        placement = change.placement
+        placementScroll = change.scroll
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            onZoom?(TimelineFocus(time: focusTime, scale: nextScale, viewportFraction: viewportX / viewportWidth))
-            scale.wrappedValue = nextScale
+            onZoom?(TimelineFocus(time: focusTime, scale: nextScale, viewportFraction: viewportX / change.viewportWidth))
+            if scale.wrappedValue != nextScale { scale.wrappedValue = nextScale }
         }
         scheduleViewportUpdate()
     }

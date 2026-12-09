@@ -19,8 +19,8 @@ case "$edition" in
         bundle_identifier="local.djsoung.beatblocks.lite"
         session_rank="Alternate"
         edition_flag="BEATBLOCKS_LITE"
-        version="1.0.7"
-        build_number="38"
+        version="1.0.8"
+        build_number="39"
         optimization=(-Osize -whole-module-optimization -Xlinker -dead_strip)
         ;;
     *)
@@ -159,6 +159,7 @@ fi
 if [[ -d "$root/Resources" ]]; then
     if [[ "$edition" == "pro" ]]; then
         /usr/bin/ditto "$root/Resources" "$bundle/Contents/Resources"
+        /usr/bin/ditto "$root/Packaging/PROAppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
     else
         for resource in "$root"/Resources/*; do
             [[ "${resource##*/}" == "ThirdParty" ]] && continue

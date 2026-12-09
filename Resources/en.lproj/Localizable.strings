@@ -5,6 +5,9 @@
 "深色" = "Dark";
 "淺色" = "Light";
 "音軌高度" = "Track height";
+"調整歌曲清單高度" = "Resize Imported Audio";
+"調整剪輯紀錄高度" = "Resize Edit History";
+"上下拖曳分隔線調整區塊高度" = "Drag the divider up or down to resize the panes";
 "精簡" = "Compact";
 "標準" = "Standard";
 "放大" = "Large";

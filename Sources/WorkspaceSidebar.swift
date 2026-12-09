@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private let sidebarPanel = BeatBlocksPalette.panel
@@ -16,33 +17,23 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
 
     var body: some View {
-        GeometryReader { geometry in
-            let filesHeight = min(160, max(110, geometry.size.height * 0.26))
-            let historyHeight = min(143, max(95, geometry.size.height * 0.21))
-            ZStack(alignment: .top) {
-                VStack(spacing: 0) {
-                    filesPane.frame(height: filesHeight)
-                    Divider()
-                    segmentsPane.frame(maxHeight: .infinity)
-                    Divider()
-                    historyPane.frame(height: historyHeight)
-                }
+        ZStack(alignment: .top) {
+            ResizableSidebar(files: filesPane, segments: segmentsPane, history: historyPane)
                 .opacity(showingSerato ? 0 : 1)
                 .allowsHitTesting(!showingSerato)
                 .accessibilityHidden(showingSerato)
-                if BuildEdition.isPro && openedSerato {
-                    SeratoLibraryBrowser(isVisible: showingSerato, isImporting: model.busy != nil,
-                                         previewURL: model.seratoPreviewURL, previewPlaying: model.playing,
-                                         onPreview: model.toggleSeratoPreview,
-                                         onImport: { model.importSources([$0], seedTimeline: false) },
-                                         onClose: {
-                                             model.stopSeratoPreview()
-                                             showingSerato = false
-                                         })
-                        .opacity(showingSerato ? 1 : 0)
-                        .allowsHitTesting(showingSerato)
-                        .accessibilityHidden(!showingSerato)
-                }
+            if BuildEdition.isPro && openedSerato {
+                SeratoLibraryBrowser(isVisible: showingSerato, isImporting: model.busy != nil,
+                                     previewURL: model.seratoPreviewURL, previewPlaying: model.playing,
+                                     onPreview: model.toggleSeratoPreview,
+                                     onImport: { model.importSources([$0], seedTimeline: false) },
+                                     onClose: {
+                                         model.stopSeratoPreview()
+                                         showingSerato = false
+                                     })
+                    .opacity(showingSerato ? 1 : 0)
+                    .allowsHitTesting(showingSerato)
+                    .accessibilityHidden(!showingSerato)
             }
         }
         .background(sidebarPanel)
@@ -371,6 +362,109 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
         if title.contains("副歌") { return sidebarAccent }
         if title.contains("尾") { return Color(red: 0.97, green: 0.68, blue: 0.46) }
         return Color(red: 0.78, green: 0.65, blue: 0.96)
+    }
+}
+
+private struct ResizableSidebar<Files: View, Segments: View, History: View>: View {
+    let files: Files
+    let segments: Segments
+    let history: History
+    @GestureState private var paneDrag: PaneDrag? = nil
+    @AppStorage("beatblocks.sidebarPaneSplit") private var savedPaneSplit = ""
+
+    private struct PaneDrag {
+        let divider: SidebarPaneLayout.Divider
+        let offset: Double
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let stored = SidebarPaneLayout(height: geometry.size.height,
+                                           split: SidebarPaneLayout.Split(rawValue: savedPaneSplit))
+            let layout = paneDrag.map { stored.moving($0.divider, by: $0.offset) } ?? stored
+            VStack(spacing: 0) {
+                files.frame(height: layout.files).clipped()
+                resizeHandle(.files, from: stored, displayed: layout)
+                segments.frame(height: layout.segments).clipped()
+                resizeHandle(.history, from: stored, displayed: layout)
+                history.frame(height: layout.history).clipped()
+            }
+        }
+    }
+
+    private func resizeHandle(_ divider: SidebarPaneLayout.Divider, from stored: SidebarPaneLayout,
+                              displayed layout: SidebarPaneLayout) -> some View {
+        let adjustingFiles = divider == .files
+        let label = AppText.label(adjustingFiles ? "調整歌曲清單高度" : "調整剪輯紀錄高度")
+        let height = adjustingFiles ? layout.files : layout.history
+        let track = DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .updating($paneDrag) { value, preview, transaction in
+                guard stored.canResize else { return }
+                transaction.disablesAnimations = true
+                preview = PaneDrag(divider: divider, offset: value.translation.height)
+            }
+            .onEnded { value in
+                saveLayout(stored.moving(divider, by: value.translation.height), replacing: stored)
+            }
+
+        return SidebarPaneHandle(height: layout.dividerHeight, canResize: stored.canResize,
+                                 active: paneDrag?.divider == divider)
+            .gesture(track)
+            .accessibilityLabel(Text(verbatim: label))
+            .accessibilityValue(Text(verbatim: String(format: "%.0f pt", height)))
+            .accessibilityAdjustableAction { direction in
+                let increase = adjustingFiles ? 12.0 : -12.0
+                switch direction {
+                case .increment: saveLayout(stored.moving(divider, by: increase), replacing: stored)
+                case .decrement: saveLayout(stored.moving(divider, by: -increase), replacing: stored)
+                @unknown default: break
+                }
+            }
+            .help(AppText.label("上下拖曳分隔線調整區塊高度"))
+    }
+
+    private func saveLayout(_ layout: SidebarPaneLayout, replacing stored: SidebarPaneLayout) {
+        guard layout != stored, let split = layout.split else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { savedPaneSplit = split.rawValue }
+    }
+}
+
+private struct SidebarPaneHandle: View {
+    let height: Double
+    let canResize: Bool
+    let active: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let highlighted = canResize && (hovering || active)
+        Rectangle()
+            .fill(sidebarPanel)
+            .overlay { Rectangle().fill(BeatBlocksPalette.line).frame(height: 1) }
+            .overlay {
+                Capsule()
+                    .fill(highlighted ? sidebarAccent : sidebarMuted.opacity(0.55))
+                    .frame(width: 24, height: 3)
+            }
+            .frame(height: height)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside, canResize {
+                    hovering = true
+                    NSCursor.resizeUpDown.set()
+                } else if hovering {
+                    hovering = false
+                    if !active { NSCursor.arrow.set() }
+                }
+            }
+            .onChange(of: active) { _, dragging in
+                if !dragging, !hovering { NSCursor.arrow.set() }
+            }
+            .onDisappear {
+                if hovering || active { NSCursor.arrow.set() }
+            }
+            .accessibilityElement(children: .ignore)
     }
 }
 

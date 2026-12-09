@@ -183,6 +183,9 @@ private struct Editor: View {
     @State private var scale = 17.0
     @AppStorage("beatblocks.trackHeight") private var savedTrackHeight = 112.0
     @State private var trackHeightPreview: Double?
+    @State private var trackHeightSliderUpdates = TimelineFrameUpdates()
+    @State private var trackHeightSliderEditing = false
+    @State private var trackHeightWheelCommit: Task<Void, Never>?
     @AppStorage("beatblocks.showDJTrackControls") private var showDJTrackControls = false
     @AppStorage("beatblocks.multitrackPlaybackFollow") private var multitrackPlaybackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.djTrackPanelWidth") private var djTrackPanelWidth = 216.0
@@ -1380,17 +1383,37 @@ private struct Editor: View {
     }
 
     private func updateTrackHeight(_ height: Double) {
-        guard height != trackHeight else { return }
-        if trackHeightPreview != nil { trackHeightPreview = height }
-        else { savedTrackHeight = height }
+        if trackHeightPreview != nil {
+            trackHeightSliderUpdates.submit {
+                if height != trackHeight { trackHeightPreview = height }
+            }
+        } else if height != savedTrackHeight {
+            savedTrackHeight = height
+        }
+    }
+
+    private func previewTrackHeightFromWheel(_ height: Double) {
+        guard !trackHeightSliderEditing, height != trackHeight else { return }
+        trackHeightPreview = height
+        trackHeightWheelCommit?.cancel()
+        trackHeightWheelCommit = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            trackHeightEditingChanged(false)
+        }
     }
 
     private func trackHeightEditingChanged(_ editing: Bool) {
+        trackHeightSliderEditing = editing
+        trackHeightWheelCommit?.cancel()
+        trackHeightWheelCommit = nil
         if editing {
-            trackHeightPreview = savedTrackHeight
-        } else if let height = trackHeightPreview {
-            if height != savedTrackHeight { savedTrackHeight = height }
-            trackHeightPreview = nil
+            trackHeightPreview = trackHeight
+        } else {
+            trackHeightSliderUpdates.flush()
+            if let height = trackHeightPreview {
+                if height != savedTrackHeight { savedTrackHeight = height }
+                trackHeightPreview = nil
+            }
         }
     }
 
@@ -1411,7 +1434,7 @@ private struct Editor: View {
                         VStack(spacing: 0) {
                             ForEach(model.session.tracks) { track in trackHeader(track) }
                         }
-                        .trackHeightWheel(height: Binding(get: { trackHeight }, set: updateTrackHeight),
+                        .trackHeightWheel(height: Binding(get: { trackHeight }, set: previewTrackHeightFromWheel),
                                           limits: trackHeightLimits)
                     }
                     .frame(width: trackHeaderWidth)
