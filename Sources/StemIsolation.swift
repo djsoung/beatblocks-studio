@@ -62,19 +62,20 @@ enum StemIsolationService {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "找不到 Stemd 分軌引擎。請從 GitHub 重新下載完整的 BeatBlocks Studio。"
-            case .untrusted: return "無法驗證 Stemd 分軌引擎的簽章。請從 GitHub 重新下載完整的 BeatBlocks Studio。"
-            case .missingModel: return "找不到四聲部分離模型。請從 GitHub 重新下載完整的 BeatBlocks Studio。"
+            case .unavailable: return "找不到本機分軌引擎。請重新安裝完整的 BeatBlocks Studio。"
+            case .untrusted: return "無法驗證 Stemd 分軌引擎的簽章。請重新安裝完整的 BeatBlocks Studio。"
+            case .missingModel: return "找不到四聲部分離模型。請重新安裝完整的 BeatBlocks Studio。"
             case .invalidAudio: return "四軌分離支援 8–192 kHz 的單聲道或立體聲音檔。"
-            case .tooLong: return "這首音檔超過本機 Stemd 可分離的長度。"
+            case .tooLong: return "本機分軌支援 10 分鐘以內的音檔。"
             case .startup: return "本機分軌引擎啟動失敗。請重新開啟 BeatBlocks Studio 後再試。"
             case .timeout: return "本機四軌分離逾時，請重試或改用較短的音檔。"
-            case .failed: return "本機 Stemd 分離失敗。請確認磁碟空間與音檔，再重試。"
+            case .failed: return "本機分軌失敗。請確認磁碟空間與音檔，再重試。"
             case .invalidResult: return "分離結果缺少音軌，或音軌長度無法與原曲對齊。"
             }
         }
     }
 
+    #if !BEATBLOCKS_LITE
     private struct Health: Decodable {
         let model: String
         let max_track_seconds: Double
@@ -114,12 +115,15 @@ enum StemIsolationService {
         let result: Result?
     }
 
+    #endif
+
     private struct SourceFormat {
         let rate: Int
         let channels: Int
         let frames: Int
     }
 
+    #if !BEATBLOCKS_LITE
     private final class LocalOnly: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -127,6 +131,8 @@ enum StemIsolationService {
             completionHandler(nil)
         }
     }
+
+    #endif
 
     static func separate(sourceURL: URL,
                          progress: @escaping @Sendable (StemIsolationProgress) async -> Void = { _ in }) async throws
@@ -151,10 +157,12 @@ enum StemIsolationService {
         let files = FileManager.default
         let appSupport = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                        appropriateFor: nil, create: true)
+        #if !BEATBLOCKS_LITE
         let package = try installedEngine()
         let model = try availableModel(appSupport: appSupport)
+        #endif
 
-        let scratch = files.temporaryDirectory.appendingPathComponent("BeatBlocks-stemd-\(UUID())", isDirectory: true)
+        let scratch = files.temporaryDirectory.appendingPathComponent("BeatBlocks-stems-\(UUID())", isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: scratch) }
@@ -181,6 +189,9 @@ enum StemIsolationService {
             let prepared = try AVAudioFile(forReading: converted, commonFormat: .pcmFormatFloat32, interleaved: false)
             source = try writeSourcePCM(from: prepared, to: input)
         }
+        #if BEATBLOCKS_LITE
+        let rawOutput = try await runOpenUnmix(input: input, scratch: scratch, progress: progress)
+        #else
         let log = scratch.appendingPathComponent("stemd.log")
         guard files.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             throw Failure.startup
@@ -256,6 +267,8 @@ enum StemIsolationService {
             throw Failure.invalidResult
         }
 
+        #endif
+
         let stemRoot = appSupport.appendingPathComponent("BeatBlocks/Stems", isDirectory: true)
         try files.createDirectory(at: stemRoot, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
@@ -268,17 +281,21 @@ enum StemIsolationService {
         for part in StemPart.allCases {
             try Task.checkCancellation()
             await progress(StemIsolationProgress(stage: .saving(part)))
+            #if BEATBLOCKS_LITE
+            let temporary = rawOutput.appendingPathComponent("\(part.serverName).pcm")
+            #else
             let download = jobURL.appendingPathComponent("stems").appendingPathComponent(part.serverName)
             let (temporary, response) = try await client.download(for: URLRequest(url: download))
             defer { try? files.removeItem(at: temporary) }
             try check(response, codes: [200])
+            #endif
             let destination = output.appendingPathComponent("\(part.rawValue).wav")
             if Int(originalRate) == modelRate {
-                try saveStem(from: temporary, to: destination, channels: source.channels, frames: result.frames)
+                try saveStem(from: temporary, to: destination, channels: source.channels, frames: source.frames)
             } else {
                 let native = scratch.appendingPathComponent("\(part.rawValue)-native.wav")
                 defer { try? files.removeItem(at: native) }
-                try saveStem(from: temporary, to: native, channels: source.channels, frames: result.frames)
+                try saveStem(from: temporary, to: native, channels: source.channels, frames: source.frames)
                 let prepared = try AVAudioFile(forReading: native, commonFormat: .pcmFormatFloat32, interleaved: false)
                 _ = try resampleWAV(from: prepared, to: destination, rate: originalRate, targetFrames: originalFrames)
             }
@@ -288,6 +305,55 @@ enum StemIsolationService {
         return stems
     }
 
+    #if BEATBLOCKS_LITE
+    private static func runOpenUnmix(input: URL, scratch: URL,
+                                     progress: @Sendable (StemIsolationProgress) async -> Void) async throws -> URL {
+        let files = FileManager.default
+        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/BeatBlocksStem")
+        guard files.isExecutableFile(atPath: executable.path) else { throw Failure.unavailable }
+        guard let resources = Bundle.main.resourceURL else { throw Failure.missingModel }
+        let models = resources.appendingPathComponent("StemModels", isDirectory: true)
+        for part in StemPart.allCases {
+            let model = models.appendingPathComponent("umxhq_\(part.serverName).onnx")
+            guard let size = try? model.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size == 35_625_585 else { throw Failure.missingModel }
+        }
+        let output = scratch.appendingPathComponent("parts", isDirectory: true)
+        try files.createDirectory(at: output, withIntermediateDirectories: false)
+        let log = scratch.appendingPathComponent("openunmix.log")
+        guard files.createFile(atPath: log.path, contents: nil) else { throw Failure.startup }
+        let logHandle = try FileHandle(forWritingTo: log)
+        defer { try? logHandle.close() }
+
+        await progress(StemIsolationProgress(stage: .startingEngine))
+        try Task.checkCancellation()
+        let helper = Process()
+        helper.executableURL = executable
+        helper.arguments = [models.path, input.path, output.path]
+        helper.environment = [:]
+        helper.standardOutput = logHandle
+        helper.standardError = logHandle
+        do { try helper.run() } catch { throw Failure.startup }
+        defer { stop(helper) }
+
+        var lastProgress: Double?
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(900))
+        while helper.isRunning {
+            guard clock.now < deadline else { throw Failure.timeout }
+            if let text = try? String(contentsOf: log, encoding: .utf8),
+               let lastLine = text.split(separator: "\n").last,
+               let fraction = Double(lastLine), (0...1).contains(fraction), fraction != lastProgress {
+                lastProgress = fraction
+                await progress(StemIsolationProgress(stage: .separating, fraction: fraction))
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try Task.checkCancellation()
+        guard helper.terminationReason == .exit, helper.terminationStatus == 0 else { throw Failure.failed }
+        return output
+    }
+    #else
     private static func installedEngine() throws -> URL {
         let files = FileManager.default
         let candidates: [URL?] = [
@@ -360,17 +426,6 @@ enum StemIsolationService {
         throw Failure.startup
     }
 
-    private static func stop(_ server: Process) {
-        guard server.isRunning else { return }
-        server.terminate()
-        for _ in 0..<20 {
-            if !server.isRunning { return }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        if server.isRunning { kill(server.processIdentifier, SIGKILL) }
-        server.waitUntilExit()
-    }
-
     private static func endpoint(_ base: URL, _ path: String) -> URL {
         base.appendingPathComponent(path)
     }
@@ -414,6 +469,19 @@ enum StemIsolationService {
             job = try await get(Job.self, from: url, client: client)
         }
         throw Failure.timeout
+    }
+
+    #endif
+
+    private static func stop(_ server: Process) {
+        guard server.isRunning else { return }
+        server.terminate()
+        for _ in 0..<20 {
+            if !server.isRunning { return }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if server.isRunning { kill(server.processIdentifier, SIGKILL) }
+        server.waitUntilExit()
     }
 
     private static func writeSourcePCM(from file: AVAudioFile, to destination: URL) throws -> SourceFormat {

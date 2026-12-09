@@ -207,8 +207,8 @@ struct SourceWorkspace: View {
 
     private func toolRail(for source: SourceMedia, scale: Double) -> some View {
         let progress = model.stemProgress.flatMap { $0.sourceID == source.id ? $0 : nil }
-        let showsStems = BuildEdition.isPro && stemsOpen
-        let showsContinuousFX = continuousFXOpen
+        let showsStems = stemsOpen
+        let showsContinuousFX = BuildEdition.isPro && continuousFXOpen
         let toolRowHeight: CGFloat = showBeatGridControls || showsContinuousFX ? 77 : 64
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -326,29 +326,27 @@ struct SourceWorkspace: View {
             .buttonStyle(EditorButton(primary: showBeatGridControls))
             .accessibilityAddTraits(showBeatGridControls ? .isSelected : [])
             .help("在波形上方顯示或隱藏拍格校正")
-            if BuildEdition.isPro {
-                Button { toggleInline(.stems, open: $stemsOpen) } label: {
-                    if progress != nil {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.mini)
-                            Text(verbatim: "Stem")
-                        }
-                    } else {
-                        Label("Stem", systemImage: "waveform")
+            Button { toggleInline(.stems, open: $stemsOpen) } label: {
+                if progress != nil {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(verbatim: "Stem")
                     }
+                } else {
+                    Label("Stem", systemImage: "waveform")
                 }
-                .buttonStyle(EditorButton(primary: stemsOpen || source.wholeSongStemParts != nil))
-                .accessibilityLabel("整首 Stem")
-                .accessibilityValue(progress.map { AppText.label($0.stageText) }
-                    ?? AppText.label(source.wholeSongStemParts == nil ? "原音" : "已套用整首"))
-                .accessibilityAddTraits(stemsOpen ? .isSelected : [])
             }
-            Button("持續效果", systemImage: "waveform.path.ecg") {
-                toggleInline(.continuousFX, open: $continuousFXOpen)
-            }
-            .buttonStyle(EditorButton(primary: continuousFXOpen || djSettings.continuousFX.enabled))
-            .accessibilityAddTraits(continuousFXOpen ? .isSelected : [])
+            .buttonStyle(EditorButton(primary: stemsOpen || source.wholeSongStemParts != nil))
+            .accessibilityLabel("整首 Stem")
+            .accessibilityValue(progress.map { AppText.label($0.stageText) }
+                ?? AppText.label(source.wholeSongStemParts == nil ? "原音" : "已套用整首"))
+            .accessibilityAddTraits(stemsOpen ? .isSelected : [])
             if BuildEdition.isPro {
+                Button("持續效果", systemImage: "waveform.path.ecg") {
+                    toggleInline(.continuousFX, open: $continuousFXOpen)
+                }
+                .buttonStyle(EditorButton(primary: continuousFXOpen || djSettings.continuousFX.enabled))
+                .accessibilityAddTraits(continuousFXOpen ? .isSelected : [])
                 Button { insertEffectOpen.toggle() } label: {
                     Label { Text(verbatim: "FX / VST") } icon: { Image(systemName: "puzzlepiece.extension") }
                 }

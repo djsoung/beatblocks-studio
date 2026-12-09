@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(__file__).resolve().parent
 PRODUCT = "BeatBlocks Studio Lite"
 SCHEME = "BeatBlocksStore"
-VERSION = "1.0.2"
 
 
 class Project:
@@ -101,14 +100,18 @@ def app_info():
     }
 
 
-def make_project(work, bundle_id, build_number, team):
+def make_project(work, bundle_id, version, build_number, team):
     inputs = work / "Inputs"
     (inputs / "Info.plist").write_bytes(plistlib.dumps(app_info()))
     project = Project()
     sources = [project.file(path, "sourcecode.swift") for path in sorted((ROOT / "Sources").glob("*.swift"))]
     app = project.add("PBXFileReference", explicitFileType="wrapper.application",
                       path=f"{PRODUCT}.app", sourceTree="BUILT_PRODUCTS_DIR")
-    helper = project.file(inputs / "lame", "compiled.mach-o.executable")
+    helpers = [
+        project.file(inputs / name, "compiled.mach-o.executable")
+        for name in ("lame", "BeatBlocksStem")
+    ]
+    runtime = project.file(inputs / "libonnxruntime.1.24.4.dylib", "compiled.mach-o.dylib")
     products = project.group("Products", [app])
     languages = [
         project.add("PBXFileReference", lastKnownFileType="text.plist.strings", name=language,
@@ -123,15 +126,16 @@ def make_project(work, bundle_id, build_number, team):
         project.file(CONFIG / "PrivacyInfo.xcprivacy", "text.xml"),
         project.file(inputs / "BeatBlocks-LICENSE.txt", "text"),
         project.file(inputs / "ThirdParty", "folder"),
+        project.file(inputs / "StemModels", "folder"),
         strings,
     ]
     main = project.group("BeatBlocks", [
         project.group("Sources", sources), project.group("Resources", resources),
         project.group("Signing", [
             project.file(CONFIG / "BeatBlocks.entitlements", "text.plist.entitlements"),
-            project.file(CONFIG / "LAME.entitlements", "text.plist.entitlements"),
+            project.file(CONFIG / "Helpers.entitlements", "text.plist.entitlements"),
         ]),
-        helper, products,
+        *helpers, runtime, products,
     ])
     phases = [
         project.add("PBXSourcesBuildPhase", buildActionMask=2147483647,
@@ -145,7 +149,12 @@ def make_project(work, bundle_id, build_number, team):
         project.add("PBXCopyFilesBuildPhase", buildActionMask=2147483647,
                     dstPath="", dstSubfolderSpec=6, files=[
                         project.build_file(helper, settings={"ATTRIBUTES": ["CodeSignOnCopy"]})
-                    ], name="Embed LAME", runOnlyForDeploymentPostprocessing=0),
+                        for helper in helpers
+                    ], name="Embed Helpers", runOnlyForDeploymentPostprocessing=0),
+        project.add("PBXCopyFilesBuildPhase", buildActionMask=2147483647,
+                    dstPath="", dstSubfolderSpec=10, files=[
+                        project.build_file(runtime, settings={"ATTRIBUTES": ["CodeSignOnCopy"]})
+                    ], name="Embed ONNX Runtime", runOnlyForDeploymentPostprocessing=0),
     ]
     settings = {
         "ALWAYS_SEARCH_USER_PATHS": "NO",
@@ -156,11 +165,11 @@ def make_project(work, bundle_id, build_number, team):
         "CURRENT_PROJECT_VERSION": build_number,
         "DEAD_CODE_STRIPPING": "YES",
         "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
-        "ENABLE_HARDENED_RUNTIME": "YES",
+        "ENABLE_HARDENED_RUNTIME": "YES" if team else "NO",
         "EXECUTABLE_NAME": "BeatBlocks",
         "GENERATE_INFOPLIST_FILE": "NO",
         "INFOPLIST_FILE": str(inputs / "Info.plist"),
-        "MARKETING_VERSION": VERSION,
+        "MARKETING_VERSION": version,
         "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
         "PRODUCT_MODULE_NAME": "BeatBlocks",
         "PRODUCT_NAME": PRODUCT,
@@ -216,5 +225,5 @@ def make_project(work, bundle_id, build_number, team):
 
 
 if __name__ == "__main__":
-    output, bundle_id, build_number, team = sys.argv[1:]
-    make_project(Path(output).resolve(), bundle_id, build_number, team)
+    output, bundle_id, version, build_number, team = sys.argv[1:]
+    make_project(Path(output).resolve(), bundle_id, version, build_number, team)

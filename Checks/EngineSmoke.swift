@@ -3668,7 +3668,11 @@ struct EngineSmoke {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         if !BuildEdition.isPro {
-            try await checkLiteContinuousFX(in: directory)
+            try await checkStemSelections(in: directory)
+            try await checkLiteStems(in: directory)
+            if ProcessInfo.processInfo.environment["BEATBLOCKS_LITE_STEM_APP"] != nil {
+                try await checkBundledLiteStemEngine(in: directory)
+            }
             return
         }
         let audio = syntheticTrack()

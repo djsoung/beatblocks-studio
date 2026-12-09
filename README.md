@@ -2,7 +2,7 @@
 
 BeatBlocks Studio 是給排舞、演出和練習剪歌用的開源 macOS 多軌編輯器。它在本機讀取音檔，估算拍速與樂段，再讓你把片段拖到時間軸上編排。
 
-Lite 提供單曲、多軌剪輯、混音器、EQ、持續效果與 Audition 專案匯入。PRO 另有 Stem 分軌與效果路由、外掛、編曲、片尾效果、調音及 Serato 歌單。
+Lite 提供單曲、多軌剪輯、離線 Stem 分軌、混音器、EQ 與 Audition 專案匯入。PRO 另有持續效果、片尾效果、Stem 效果路由、外掛、編曲、調音及 Serato 歌單。
 
 DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使用說明」開啟。App 選單可手動檢查更新，齒輪可設定自動檢查。多軌的各組右側功能可收合，並可從「視窗 → 右側內容」勾選。
 
@@ -12,8 +12,8 @@ DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使
 
 | 平台 | PRO | Lite |
 | --- | --- | --- |
-| macOS（Apple Silicon，macOS 14 以上） | [PRO 1.0.5 DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.5) | [Lite 1.0.6 DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.6-lite) |
-| Windows 11（x64／ARM64） | [PRO 0.1.2 安裝檔](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.2#windows012) | [Lite 0.1.3 安裝檔](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.2-lite#windows013) |
+| macOS（Apple Silicon，macOS 14 以上） | [PRO 1.0.5 DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.5) | [Lite 1.0.7 DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.7-lite) |
+| Windows 11（x64／ARM64） | [PRO 0.1.2 安裝檔](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.2#windows012) | [Lite 0.1.5 安裝檔](https://github.com/djsoung/beatblocks-studio/releases/tag/windows-v0.1.5-lite) |
 
 打開 DMG，將 App 拖入「應用程式」。Mac 版以本機簽署，尚未取得 Apple 公證。核對下載來源後，請開啟 DMG 內的「首次開啟助手」查看步驟。另可參考 [Apple 支援](https://support.apple.com/zh-tw/102445)。PRO 內附的 Stem 模型採 CC BY-NC-SA 4.0 授權，限非商業使用。
 
@@ -100,7 +100,7 @@ Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工�
 
 「同曲鎖拍」預設開啟，「自動接續」預設關閉。選取兩個方塊後可從右鍵或右側套用「交錯淡出淡入」。兩段剛好貼齊時可借用裁切點外的原音；兩段之間有空拍時可用「邊緣淡化」保留間隔。每軌左側有音量、靜音、Solo 及立體聲峰值，下方顯示主輸出峰值。
 
-「調音」分頁可選單曲調音或總輸出調音。單曲可挑選歌曲，試聽 EQ、寬度、壓縮和峰值限制的前後差異。總輸出處理多軌混音後的 Main Out，提供頻譜、立體聲相位圖、Peak 和 RMS，並可自動分析。匯出混音時會使用 Session 內的總輸出設定。混音器每軌可調 BPM、EQ、濾波、FX 與音量，也可調 Main Out 總音量。Mac 的 PRO 和 Lite 都能在「單曲」上方或選取方塊後的右側開啟 16 種內建持續效果。Lite 的持續效果套用於整首或整個方塊。
+「調音」分頁可選單曲調音或總輸出調音。單曲可挑選歌曲，試聽 EQ、寬度、壓縮和峰值限制的前後差異。總輸出處理多軌混音後的 Main Out，提供頻譜、立體聲相位圖、Peak 和 RMS，並可自動分析。匯出混音時會使用 Session 內的總輸出設定。混音器每軌可調 BPM、EQ、濾波、FX 與音量，也可調 Main Out 總音量。PRO 可在「單曲」上方或選取方塊後的右側開啟 16 種內建持續效果。
 
 多選方塊後可從右鍵群組。群組可以跨音軌，之後拖其中一個方塊會移動整組並保留間距。音軌右鍵也可選取此軌方塊、靜音／Solo、新增、排序及重新命名音軌。
 
@@ -126,11 +126,11 @@ Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工�
 
 匯入時會自動分段比對原曲拍點和拍格。相鄰同曲片段若相位差超過 30 毫秒，會跳出可定位的接點警告，工具列及齒輪可關閉。
 
-## PRO 的 Stem 與效果
+## 離線 Stem 分軌
 
-在單曲按 Stem，可在工具列下排選人聲、鼓聲、Bass 和旋律，再套用整首或還原原音。多軌可選取方塊，在右側按「讀取 Stem」。兩邊會顯示分離進度，持續效果都能選擇要處理的聲部。PRO 內建 Stemd 0.3.0 和 Quality 模型，用於本機離線分離。
+在單曲按 Stem，可在工具列下排選人聲、鼓聲、Bass 和旋律，再套用整首或還原原音。多軌可選取方塊，在右側按「讀取 Stem」。單曲與多軌都會顯示分離進度。Mac 與 Windows 的 Lite 都內建 Open-Unmix HQ 四聲部分離模型。Mac PRO 內建 Stemd 0.3.0 和 Quality 模型，其持續效果和片尾效果也可選擇要處理的聲部。
 
-內建的 `stemd_roformer` 模型為 Nicolas Saintot 所作，原始模型檔隨 App 提供，採 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授權，限非商業使用。模型的來源與條款見 [Stemd 模型文件](https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer)。
+PRO 內建的 `stemd_roformer` 模型為 Nicolas Saintot 所作，原始模型檔隨 App 提供，採 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授權，限非商業使用。模型的來源與條款見 [Stemd 模型文件](https://github.com/nsaintot/stemd/blob/v0.3.0/docs/models.md#terms-of-stemd_roformer)。
 
 右側「片尾效果」可用左右箭頭或名稱選單切換 Echo Out、Reverb Out 和 Vinyl Brake。獨立 ON／OFF 預設關閉，關閉時會保留選擇、拍數、強度及路由。拍數有 1 拍、1/2、1/4、1/8，以片段目前的 BPM 計算回聲間隔、殘響長度或煞停時間。D/W 旋鈕調整效果強度。Vinyl Brake 在方塊最後一段逐漸降速、降調並於原結尾煞停。播放中調整效果時，重新產生的混音可接回原播放位置。
 
@@ -157,4 +157,4 @@ MP3 320 kbps 匯出優先使用內建的 LAME 3.100，並可使用電腦上已�
 
 App 位於 build/BeatBlocks Studio PRO.app。建置使用 SwiftUI、AVFoundation 與 Accelerate。Checks/run.sh 預設使用自產測試音。如有本機的 3:31 版〈水哥〉，也可把其路徑作為參數，重現本次歌曲剪輯驗證。
 
-建置時會下載並驗證官方 Stemd 0.3.0 和 Quality 模型，並從固定版本的 [Steinberg VST3 SDK](https://github.com/steinbergmedia/vst3sdk/releases/tag/v3.8.0_build_66) 建置 mda VST3，也會從 [LAME 3.100 原始碼](https://sourceforge.net/projects/lame/files/lame/3.100/)建置 MP3 編碼器。BeatBlocks Studio 的原始碼採 MIT 授權，見 LICENSE。各元件的授權檔隨套件附上。
+PRO 建置時會下載並驗證官方 Stemd 0.3.0 和 Quality 模型，並從固定版本的 [Steinberg VST3 SDK](https://github.com/steinbergmedia/vst3sdk/releases/tag/v3.8.0_build_66) 建置 mda VST3。Lite 建置時會下載並驗證 Open-Unmix HQ 模型與執行元件。Mac 兩版都會從 [LAME 3.100 原始碼](https://sourceforge.net/projects/lame/files/lame/3.100/)建置 MP3 編碼器。BeatBlocks Studio 的原始碼採 MIT 授權，見 LICENSE。各元件的授權檔隨套件附上。

@@ -3173,17 +3173,15 @@ private struct Editor: View {
             if model.media(clip.source)?.bpm != nil {
                 eightCountPicker(clip)
             }
+            guidedInspectorDisclosure(.stems, tip: .stem) { stemControls(clip) }
             if BuildEdition.isPro {
-                guidedInspectorDisclosure(.stems, tip: .stem) { stemControls(clip) }
-            }
-            guidedInspectorDisclosure(.continuousEffects, tip: .continuousEffects) {
-                ClipContinuousFXControls(settings: clip.continuousFXSettings) {
-                    presentFirstUse(.continuousEffects)
-                    model.setClipContinuousFX($0, on: clip.id)
+                guidedInspectorDisclosure(.continuousEffects, tip: .continuousEffects) {
+                    ClipContinuousFXControls(settings: clip.continuousFXSettings) {
+                        presentFirstUse(.continuousEffects)
+                        model.setClipContinuousFX($0, on: clip.id)
+                    }
+                    .id(clip.id)
                 }
-                .id(clip.id)
-            }
-            if BuildEdition.isPro {
                 guidedInspectorDisclosure(.outEffects, tip: .outEffects) { clipOutControls(clip) }
             }
             InspectorDisclosure(.clipTime) {
@@ -3479,7 +3477,7 @@ enum InspectorSection: String, CaseIterable {
     case fades, crossfade, tempoSync, targetLength, timingWarnings
 
     private var isAvailable: Bool {
-        BuildEdition.isPro || (self != .stems && self != .outEffects)
+        BuildEdition.isPro || (self != .continuousEffects && self != .outEffects)
     }
 
     func isVisible(in hidden: String) -> Bool {

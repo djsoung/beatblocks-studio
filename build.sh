@@ -10,6 +10,8 @@ case "$edition" in
         bundle_identifier="local.djsoung.beatblocks"
         session_rank="Owner"
         edition_flag="BEATBLOCKS_PRO"
+        version="1.0.5"
+        build_number="36"
         optimization=(-O)
         ;;
     lite)
@@ -17,6 +19,8 @@ case "$edition" in
         bundle_identifier="local.djsoung.beatblocks.lite"
         session_rank="Alternate"
         edition_flag="BEATBLOCKS_LITE"
+        version="1.0.7"
+        build_number="38"
         optimization=(-Osize -whole-module-optimization -Xlinker -dead_strip)
         ;;
     *)
@@ -39,6 +43,13 @@ bundle="$stage/$product.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
 
 source "$root/Packaging/build-assets.sh"
+
+if [[ "$edition" == "lite" ]]; then
+    source "$root/Packaging/build-lite-stems.sh"
+    build_lite_stems "$bundle/Contents"
+    /usr/bin/codesign --force --sign - "$bundle/Contents/Frameworks/libonnxruntime.1.24.4.dylib"
+    /usr/bin/codesign --force --sign - "$bundle/Contents/MacOS/BeatBlocksStem"
+fi
 
 if [[ "$edition" == "pro" ]]; then
     mkdir -p "$bundle/Contents/Resources/StemModels"
@@ -174,8 +185,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>$product</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.6</string>
-    <key>CFBundleVersion</key><string>37</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$build_number</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
