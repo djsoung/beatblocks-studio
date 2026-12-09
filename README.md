@@ -52,27 +52,7 @@ DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使
 | ⇧ M | 多軌模式直接加時間軸標記 |
 | S | 開關拍點吸附 |
 
-在齒輪的「快捷鍵配置」可切換 Adobe Audition 或 djay Pro 配置。兩套配置都保留上表的多軌編輯操作。
-
-| 配置 | 快捷鍵 | 操作 |
-| --- | --- | --- |
-| Audition | 1 | 切換單曲／多軌 |
-| Audition | Home／End | 跳到起點／終點 |
-| Audition | ⌘←／⌘→ | 跳到前／後一個標記或片段邊界 |
-| Audition | ⌘⌥←／⌘⌥→ | 跳到前／後一個標記 |
-| Audition | ＝／− | 縮放波形或時間軸 |
-| Audition | Ｍ／＊ | 加標記 |
-| Audition | ⌘K | 在播放頭切開選取的片段 |
-| djay Pro | 1／3／4 | 播放、往前一拍、往後一拍 |
-| djay Pro | 2／5 | 以另一個選取片段同步速度／切換所選音軌的 FX |
-| djay Pro | ⌘＋／⌘− | 縮放波形或時間軸 |
-| djay Pro | ⌃⌥3／⌃⌥4／⌃⌥5 | 降速／升速／切換音高鎖定 |
-| djay Pro | ⌥2 | 將目前位置設為第一拍 |
-| djay Pro | ⌃Q／⌃A | 提高／降低音量 |
-| djay Pro | ⌃W／⌃S、⌃E／⌃D、⌃R／⌃F | 低／中／高頻 EQ 加減 |
-| djay Pro | Q、W、E、R、T | 單曲模式跳到起始 Cue 或 Cue 1–4。加按 ⌥ 儲存目前位置 |
-
-Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工作區、所選歌曲或片段，整份 Session 會保留歌曲 Cue。參考 [Audition 官方快捷鍵](https://helpx.adobe.com/audition/desktop/keyboard-shortcuts/default-keyboard-shortcuts.html)與 [djay Pro 官方快捷鍵](https://help.algoriddim.com/user-manual/djay-pro-mac/settings/keyboard-mouse#default-keyboard-shortcuts)。
+在 App 的設定開啟「快捷鍵說明」，可查看目前使用的按鍵。
 
 貼上會從播放頭放置，保留多選片段的相對間距。點尺規上的標記可定位，右鍵可刪除標記。用上方工具列的磁鐵按鈕或 S 控制吸附。拖曳靠近第一拍、標記、片段邊界或拍格時，青色對齊線和提示會顯示吸附目標。吸附範圍會隨時間軸縮放調整。文字欄位保留系統的文字編輯快捷鍵。
 
@@ -107,8 +87,6 @@ Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工�
 3. 設定編曲 BPM 和場景小節數。每小節 16 格，點格子設定取樣觸發位置。把各場景排進歌曲順序並指定重複次數。
 4. 試聽所選場景或整個順序。按「送到多軌」會在播放頭放入可繼續裁切與混音的取樣方塊。Pad、場景與順序會一起存進 Session。
 
-編曲工作區的取樣、步進與場景流程參考 [Serato Studio 的場景編排](https://support.serato.com/hc/en-us/articles/360001463116-Song-View-Overview)與 [步進編輯](https://support.serato.com/hc/en-us/articles/360001447635-Scene-Player-Deck-Sequencer-Piano-Roll)。
-
 單曲和多軌的 DJ 控制都內建高、中、低頻 EQ。「重置 EQ」可將三段歸零，同時保留濾波、音量與速度。
 
 匯入時會自動分段比對原曲拍點和拍格。相鄰同曲片段若相位差超過 30 毫秒，會跳出可定位的接點警告，工具列及齒輪可關閉。
@@ -123,7 +101,7 @@ Audition 配置對應時間軸與波形編輯。djay Pro 配置操作目前工�
 
 「效果路由」可選鼓聲、Bass、旋律及人聲。預設全曲套用效果，關掉某個聲部的路由後，該聲部照常播放乾聲。自訂路由首次使用會先分離聲部，並會隨 Session 儲存，播放和匯出共用設定。
 
-音軌音量下方的 FX 欄位可選內建的 mda VST3，也支援系統 Audio Unit 與使用者已安裝的 Apple Silicon VST3。內建效果的設定會跟著 Session 儲存，移到另一台有同版 App 的 Mac 也可讀取。Ozone、RX 等商用外掛需在使用的 Mac 安裝並授權。可調整外掛參數及旁通，播放與匯出共用設定。底部「Main Out」可掛一個 Audio Unit 處理整體混音。
+音軌音量下方的 FX 欄位可選內建的 mda VST3，也支援系統 Audio Unit 與使用者已安裝的 Apple Silicon VST3。內建效果的設定會跟著 Session 儲存，移到另一台有同版 App 的 Mac 也可讀取。商用外掛需在使用的 Mac 安裝並授權。可調整外掛參數及旁通，播放與匯出共用設定。底部「Main Out」可掛一個 Audio Unit 處理整體混音。
 
 MP3 320 kbps 匯出優先使用內建的 LAME 3.100，並可使用電腦上已安裝的相容編碼器。WAV 匯出使用系統音訊框架。
 
