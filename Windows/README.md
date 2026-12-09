@@ -26,7 +26,7 @@
 
 Lite 保留共享的多軌剪輯、混音與 WAV 匯出。讀取含 Windows PRO 調音的 Session 時，Lite 保留其設定，並依 Lite 可處理的內容混音。Windows 和 macOS 的調音參數分開保存。
 
-Windows PRO 與 Lite 目前都還沒有 Stem 分離、VST、片段分軌效果、Serato 歌單、編曲或 Audition .sesx 轉檔。
+這份原始碼的 Windows 0.1.1 版可開啟 .beatblocks 專案。如需搬移 .sesx，請先在 Mac 將它匯入並另存為攜帶媒體的 BeatBlocks 專案。新版安裝檔的功能與格式支援請參考各版的發行說明。
 
 ## 從原始碼建置
 

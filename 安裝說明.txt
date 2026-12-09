@@ -34,7 +34,7 @@ PRO 的單曲工具列按 Stem，可選擇要保留的聲部，再套用整首�
 單曲和多軌的「持續效果」都可選聲部路由。
 「片尾效果」另外提供 Echo Out、Reverb Out、Vinyl Brake。音軌的「FX」
 可選內建 mda VST3。單曲和多軌 DJ 控制都有高、中、低頻 EQ，
-也可以「重置 EQ」。Ozone、RX 等商用外掛需要各自安裝並授權。
+也可以「重置 EQ」。自備外掛需在使用的 Mac 安裝並完成授權。
 可直接輸出 WAV 或 MP3 320 kbps。
 
 調音
@@ -69,7 +69,7 @@ DJ 混音區右側分隔線可拖窄或拖寬。旋鈕會跟著面板縮放。
 
 開啟與儲存 Session
 
-選「檔案 → 開啟 Session…」可開啟 BeatBlocks 專案，也可選 Adobe Audition 的
-.sesx 後確認轉檔匯入。匯入時會重新分析每首歌曲的 BPM 與第一拍。
+選「檔案 → 開啟 Session…」可開啟 BeatBlocks 專案，也可選 .sesx 後確認
+轉檔匯入。匯入時會重新分析每首歌曲的 BPM 與第一拍。
 第一次儲存或另存時，可選複製音檔到 Conformed Files，
 或保留音檔原位。自動備份會存入 Backup，可在設定調整。

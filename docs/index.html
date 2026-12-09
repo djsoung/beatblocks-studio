@@ -64,7 +64,7 @@
     <nav aria-label="使用說明目錄">
       <a href="#install">安裝與更新</a>
       <a href="#edit">匯入與剪輯</a>
-      <a href="#serato" class="pro-only">Serato 歌單</a>
+      <a href="#dj-library" class="pro-only">本機 DJ 歌單</a>
       <a href="#beatgrid">拍格與同步</a>
       <a href="#arrangement" class="pro-only">取樣與編曲</a>
       <a class="pro-only" href="#mix">Stem、EQ 與外掛</a>
@@ -89,7 +89,7 @@
       </section>
       <section id="edit">
         <h2>匯入與剪輯</h2>
-        <p>從左上「檔案 → 開啟 Session…」選擇 BeatBlocks 的 <code>.beatblocks</code> 或 Adobe Audition 的 <code>.sesx</code>。點「轉檔匯入」後，App 會重新分析每首原曲的 BPM 和第一拍，並將音軌和片段載入原有的時間軸位置。完成後可儲存為 BeatBlocks 專案。請保留原始 <code>.sesx</code> 和它引用的音檔。</p>
+        <p>從左上「檔案 → 開啟 Session…」選擇 <code>.beatblocks</code> 或 <code>.sesx</code> 專案。點「轉檔匯入」後，App 會重新分析每首原曲的 BPM 和第一拍，並將音軌和片段載入原有的時間軸位置。完成後可儲存為 BeatBlocks 專案。請保留原始 <code>.sesx</code> 和它引用的音檔。</p>
         <ul>
           <li>把一首或多首 WAV、MP3 或 M4A 從 Finder 拖到時間軸。空白 Session 的第一首從最前端放入，再依分析結果切成段落。</li>
           <li>左上管理音檔、左中找分析段落、左下可點選剪輯紀錄跳到指定狀態。右側「八拍選段」預設展開，可勾選第 1、第 4 段等任意八拍組合，再按「保留所選」套用。</li>
@@ -101,11 +101,11 @@
           <li>自動分割用 4、8、16、32、64 拍的段長，短尾音會保留在上一段。上方磁鐵或 S 可切換吸附，讓片段貼齊附近的拍點。開啟「自動接續」時，音軌從目前的起點接續，已有交叉淡化的方塊和接點會留在原位。</li>
         </ul>
       </section>
-      <section id="serato" class="pro-only">
-        <h2>從 Serato 歌單找歌</h2>
-        <p>按左側「Serato 歌單」開啟歌單，選一張歌單，或依歌名和藝人搜尋。找到歌曲後，可從清單直接拖到多軌上的位置，也可先加入目前 Session 的音檔清單。</p>
-        <p>歌曲列會顯示 Serato 已記錄的 BPM。按播放圖示可直接試聽，再按一次暫停。要加入專案時，再按加號或將歌曲拖入多軌。</p>
-        <p>BeatBlocks 會讀取 Serato 的本機歌單與所指向的音檔。如果歌曲在外接硬碟，先接上硬碟再重新整理。串流或找不到原始檔的項目會標示為無法匯入。</p>
+      <section id="dj-library" class="pro-only">
+        <h2>從本機 DJ 歌單找歌</h2>
+        <p>按左側的歌單按鈕開啟相容的本機 DJ 歌單，依歌單、歌名或藝人找歌。找到歌曲後，可從清單直接拖到多軌上的位置，也可先加入目前 Session 的音檔清單。</p>
+        <p>歌曲列會顯示資料庫裡已記錄的 BPM。按播放圖示可直接試聽，再按一次暫停。要加入專案時，再按加號或將歌曲拖入多軌。</p>
+        <p>如果歌曲在外接硬碟，先接上硬碟再重新整理。串流或找不到原始檔的項目會標示為無法匯入。</p>
       </section>
       <section id="beatgrid">
         <h2>拍格與同步</h2>
@@ -136,7 +136,7 @@
         <p class="pro-only">在「單曲」上方或多軌選取方塊後的右側開啟「持續效果」。可分別調整強度和乾／濕。回聲、Tremolo 和 Gate 可依 BPM 選 1、1/2、1/4、1/8 拍。多軌試聽和匯出都會套用方塊的持續效果。</p>
         <p class="pro-only">持續效果可與片尾效果同時使用。可用效果路由選擇要套用效果的 Stem 聲部，其餘聲部保留乾聲。</p>
         <p class="pro-only">「片尾效果」可選 Echo Out、Reverb Out 和 Vinyl Brake，預設關閉。拍數、乾／濕比例與四個聲部的路由直接顯示在右側。</p>
-        <p class="pro-only">音軌 FX 裡有內建 mda VST3，另支援系統 Audio Unit 與已安裝的相容 VST3。Ozone、RX 等商用外掛需在該 Mac 安裝及授權。</p>
+        <p class="pro-only">音軌 FX 裡有內建 mda VST3，另支援系統 Audio Unit 與已安裝的相容 VST3。自備外掛需在該 Mac 安裝並完成授權。</p>
       </section>
       <section id="mixer">
         <h2>混音器</h2>
