@@ -6,6 +6,7 @@ struct ExportOptionsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var options: SessionExportOptions
+    @State private var folderAccess: SandboxFileAccess.Access?
 
     init(model: SessionModel) {
         self.model = model
@@ -143,7 +144,7 @@ struct ExportOptionsView: View {
                 Spacer()
                 Button(label("取消", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(label("匯出", "Export")) { _ = model.performExport(options) }
+                Button(label("匯出", "Export")) { _ = model.performExport(options, folderSelection: folderAccess) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(destinationHint != nil || model.busy != nil
@@ -173,11 +174,16 @@ struct ExportOptionsView: View {
         guard let output = options.outputURL else {
             return label("請填寫有效的檔名與資料夾路徑。", "Enter a valid file name and folder path.")
         }
+        #if !BEATBLOCKS_MAC_APP_STORE
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: output.deletingLastPathComponent().path, isDirectory: &directory),
               directory.boolValue else {
             return label("請選擇已存在的資料夾。", "Choose an existing folder.")
         }
+        #else
+        // Permission may only be granted when the user confirms the export.
+        _ = output
+        #endif
         return nil
     }
 
@@ -189,6 +195,9 @@ struct ExportOptionsView: View {
         panel.allowsMultipleSelection = false
         panel.directoryURL = options.outputURL?.deletingLastPathComponent()
         panel.prompt = label("選擇資料夾", "Choose Folder")
-        if panel.runModal() == .OK, let folder = panel.url { options.directory = folder.path }
+        if panel.runModal() == .OK, let folder = panel.url {
+            folderAccess = SandboxFileAccess.selected(folder, writable: true)
+            options.directory = folder.path
+        }
     }
 }

@@ -127,10 +127,20 @@ enum AuditionSessionImport {
         var sources: [SourceMedia] = []
         var audio: [UUID: SongAudio] = [:]
         var analyzedFiles: [URL: (audio: SongAudio, analysis: SongAnalysis)] = [:]
-        let allClips = plan.tracks.flatMap(\.clips)
+        var tracks = plan.tracks
+        let clipLocations = tracks.indices.flatMap { track in
+            tracks[track].clips.indices.map { (track: track, clip: $0) }
+        }
+        let clipsBySource = Dictionary(grouping: clipLocations) {
+            tracks[$0.track].clips[$0.clip].source
+        }
         for media in plan.media {
-            guard let path = relinked[media.id] ?? media.resolvedURL,
-                  let url = readableFile(path) else {
+            guard let path = relinked[media.id] ?? media.resolvedURL else {
+                throw issue("找不到 Audition 專案使用的音檔「%@」。", media.name)
+            }
+            let access = SandboxFileAccess.access(to: path)
+            defer { withExtendedLifetime(access) {} }
+            guard let url = readableFile(access.url) else {
                 throw issue("找不到 Audition 專案使用的音檔「%@」。", media.name)
             }
             let cached = analyzedFiles[url]
@@ -142,10 +152,21 @@ enum AuditionSessionImport {
                 catch { throw issue("無法讀取 Audition 專案的音檔「%@」。", url.lastPathComponent) }
             }
             guard decoded.duration > 0 else { throw issue("無法讀取 Audition 專案的音檔「%@」。", url.lastPathComponent) }
-            for clip in allClips where clip.source == media.sourceID {
-                guard clip.end <= decoded.duration + 0.000_001 else {
+            let halfFrame = 0.5 / decoded.sampleRate
+            for location in clipsBySource[media.sourceID] ?? [] {
+                var clip = tracks[location.track].clips[location.clip]
+                guard clip.end > decoded.duration else { continue }
+                // Audition's stretch ratio and rounded clip coordinates can disagree by a few
+                // samples at EOF. Keep the same tight half-frame check for unstretched clips.
+                let tailTolerance = clip.rate == 1 ? halfFrame : max(halfFrame, 0.000_1)
+                guard clip.end <= decoded.duration + tailTolerance,
+                      clip.start < decoded.duration - halfFrame else {
                     throw issue("音檔「%@」的長度不足以涵蓋片段「%@」。", url.lastPathComponent, clip.title)
                 }
+                let timelineDuration = clip.duration
+                clip.end = decoded.duration
+                clip.rate = (clip.end - clip.start) / timelineDuration
+                tracks[location.track].clips[location.clip] = clip
             }
             let analysis: SongAnalysis
             if let cached {
@@ -164,7 +185,7 @@ enum AuditionSessionImport {
                         waveform: analysis.waveform))
             audio[media.sourceID] = decoded
         }
-        return Result(project: MusicSession(sources: sources, tracks: plan.tracks, markers: plan.markers,
+        return Result(project: MusicSession(sources: sources, tracks: tracks, markers: plan.markers,
                                              masterVolume: plan.volume), audio: audio)
     }
 
@@ -310,7 +331,9 @@ enum AuditionSessionImport {
 
     private static func readableFile(_ url: URL) -> URL? {
         guard url.isFileURL else { return nil }
-        let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+        let access = SandboxFileAccess.access(to: url)
+        defer { withExtendedLifetime(access) {} }
+        let canonical = access.url.resolvingSymlinksInPath().standardizedFileURL
         guard (try? canonical.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               FileManager.default.isReadableFile(atPath: canonical.path) else { return nil }
         return canonical

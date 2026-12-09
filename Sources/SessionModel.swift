@@ -65,6 +65,7 @@ struct SourceMedia: Identifiable, Codable, Sendable {
     var djCueTimes: [Double?]?
     var segments: [SourceSegment]
     var waveform: [Float]
+    var preservesMixHeadroom: Bool?
     var label: String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
 }
 
@@ -230,11 +231,15 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
 
     func rejoins(_ right: TimelineClip) -> Bool {
         guard let splitGroup else { return false }
-        return splitGroup == right.splitGroup && source == right.source
+        return splitGroup == right.splitGroup && outPreset == nil && right.outPreset == nil
+            && isSeamlessContinuation(by: right)
+    }
+
+    fileprivate func isSeamlessContinuation(by right: TimelineClip) -> Bool {
+        source == right.source
             && rate == right.rate && preservePitch == right.preservePitch
             && muted == right.muted
             && stemSelection == right.stemSelection
-            && outPreset == nil && right.outPreset == nil
             && continuousFXSettings == right.continuousFXSettings
             && gainDB == right.gainDB
             && sharesGainEnvelope(with: right)
@@ -546,7 +551,7 @@ final class SessionModel: ObservableObject {
     }
 
     private struct ImportQueue {
-        var files: [(url: URL, seedTimeline: Bool)] = []
+        var files: [(url: URL, seedTimeline: Bool, access: SandboxFileAccess.Access)] = []
         var paths: Set<String> = []
         var next = 0
     }
@@ -1038,8 +1043,10 @@ final class SessionModel: ObservableObject {
         guard busy == nil, session.tracks.contains(where: { $0.id == track }),
               seconds?.isFinite != false else { return false }
         var paths: Set<String> = []
-        let files = urls.filter(\.isFileURL).map(canonicalAudioURL).filter {
-            $0.pathExtension.lowercased() != "beatblocks" && paths.insert($0.path).inserted
+        let access = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() != "beatblocks" }
+            .map { SandboxFileAccess.selected($0) }
+        let files = access.map { canonicalAudioURL($0.url) }.filter {
+            paths.insert($0.path).inserted
         }
         guard !files.isEmpty else { return false }
 
@@ -1047,6 +1054,7 @@ final class SessionModel: ObservableObject {
         error = nil
         stop()
         Task {
+            defer { withExtendedLifetime(access) {} }
             await processSongDrop(files, on: track, at: seconds, snapTolerance: snapTolerance,
                                   musicalGrid: musicalGrid, division: division)
         }
@@ -1293,11 +1301,12 @@ final class SessionModel: ObservableObject {
 
         var existing: UUID?
         for url in urls where url.isFileURL {
-            let file = canonicalAudioURL(url)
+            let access = SandboxFileAccess.selected(url)
+            let file = canonicalAudioURL(access.url)
             if let id = known[file.path] {
                 existing = existing ?? id
             } else if queue.paths.insert(file.path).inserted {
-                queue.files.append((file, seedTimeline))
+                queue.files.append((file, seedTimeline, access))
             }
         }
 
@@ -1332,7 +1341,8 @@ final class SessionModel: ObservableObject {
         var singleSummary = ""
         var failures: [String] = []
         while let queue = importQueue, queue.next < queue.files.count {
-            let (url, seedTimeline) = queue.files[queue.next]
+            let (url, seedTimeline, access) = queue.files[queue.next]
+            defer { withExtendedLifetime(access) {} }
             busy = importProgress(queue)
             do {
                 let source: SourceMedia
@@ -1699,6 +1709,183 @@ final class SessionModel: ObservableObject {
     }
 
     var canUngroupSelectedClips: Bool { selectedClips.contains { $0.clipGroup != nil } }
+
+    var canMergeSelectedClips: Bool { busy == nil && selectedClipIDs.count == 2 }
+    var canMergeSelectedClipsDirectly: Bool { mergeSelection() != nil }
+
+    private func mergeSelection() -> (lane: Int, index: Int)? {
+        guard busy == nil, selectedClipIDs.count == 2, let trackID,
+              let lane = session.tracks.firstIndex(where: { $0.id == trackID }) else { return nil }
+        let clips = session.tracks[lane].clips
+        guard let index = clips.firstIndex(where: { selectedClipIDs.contains($0.id) }),
+              index + 1 < clips.count, selectedClipIDs.contains(clips[index + 1].id) else { return nil }
+        let left = clips[index]
+        let right = clips[index + 1]
+        guard left.isSeamlessContinuation(by: right), !left.hasAudibleContinuousEffect,
+              left.rate == 1 || left.rejoins(right), abs(left.finish - right.position) < 0.000_001,
+              left.manualBeatGridOrigin == right.manualBeatGridOrigin, left.clipGroup == right.clipGroup,
+              !left.hasAudibleOutEffect, left.crossfadeFrom != right.id,
+              right.crossfadeFrom == nil, right.crossfadeWidth == nil, right.manualCrossfade != true,
+              !session.tracks.lazy.flatMap(\.clips).contains(where: { $0.crossfadeFrom == left.id }) else { return nil }
+        return (lane, index)
+    }
+
+    func mergeSelectedClips() {
+        guard let selection = mergeSelection() else { return }
+        let track = session.tracks[selection.lane]
+        var merged = track.clips[selection.index]
+        let right = track.clips[selection.index + 1]
+        merged.end = right.end
+        merged.fadeOut = right.fadeOut
+        merged.fadeOutBend = right.fadeOutBend
+        merged.outPreset = right.outPreset
+        merged.outEffectEnabled = right.outEffectEnabled
+        merged.outBeatDivision = right.outBeatDivision
+        merged.outEffectRoute = right.outEffectRoute
+        merged.outEffectStrengthSetting = right.outEffectStrengthSetting
+        merged.analyzedRange = nil
+        if merged.splitGroup != right.splitGroup { merged.splitGroup = nil }
+
+        change(label: "合併方塊") { project in
+            project.tracks[selection.lane].clips.replaceSubrange(
+                selection.index...selection.index + 1, with: [merged]
+            )
+            for lane in project.tracks.indices {
+                for index in project.tracks[lane].clips.indices
+                    where project.tracks[lane].clips[index].crossfadeFrom == right.id {
+                    project.tracks[lane].clips[index].crossfadeFrom = merged.id
+                }
+            }
+            assignSelection([merged.id], primary: merged.id, track: track.id)
+        }
+        status = "已合併為一個方塊"
+    }
+
+    func saveAndMergeSelectedClipsAsAudio() {
+        guard canMergeSelectedClips else { return }
+        let saveAs = file.map {
+            SessionPackage.isBackup($0) || SessionPackage.projectDirectory(containing: $0) == nil
+        } ?? true
+        if saveAs || dirty { save(saveAs: saveAs) }
+        mergeSelectedClipsAsAudio()
+    }
+
+    func mergeSelectedClipsAsAudio() {
+        guard canMergeSelectedClips, !dirty, let file, !SessionPackage.isBackup(file),
+              let selection = exportSelectionRange else { return }
+
+        #if BEATBLOCKS_MAC_APP_STORE
+        guard let folderAccess = requestProjectFolder(for: file) else { return }
+        #else
+        let folderAccess = SandboxFileAccess.access(to: projectParent(for: file), writable: true)
+        #endif
+        guard let directory = SessionPackage.conformedDirectory(for: file) else { return }
+
+        let start = selection.lowerBound
+        let ids = selectedClipIDs
+        let selectedLanes = session.tracks.filter { $0.clips.contains { ids.contains($0.id) } }
+        let selectedLane = selectedLanes.count == 1 ? selectedLanes.first : nil
+        let insertionIndex = selectedLane.flatMap { lane -> Int? in
+            let indices = lane.clips.indices.filter { ids.contains(lane.clips[$0].id) }
+            // A gap or overlap can contain other clips. Keep their ordering and placement.
+            guard indices.count == 2, indices[1] == indices[0] + 1,
+                  !lane.clips.contains(where: {
+                      !ids.contains($0.id) && $0.position < selection.upperBound && $0.finish > start
+                  }) else { return nil }
+            return indices[0]
+        }
+        let destinationLane = insertionIndex == nil ? nil : selectedLane
+        let newLane = TrackLane(name: "合併音軌", solo: selectedLanes.contains(where: \.solo))
+        let targetID = destinationLane?.id ?? newLane.id
+
+        var isolated = session
+        isolated.tracks = selectedLanes.map { lane in
+            var lane = lane
+            // A bounce inserted back on its track will pass through that track's controls once.
+            if destinationLane != nil {
+                lane.muted = false
+                lane.solo = false
+                lane.volume = 1
+                lane.djMixer = TrackDJMixer()
+                lane.effect = nil
+            }
+            lane.clips = lane.clips.filter { ids.contains($0.id) }.map { original in
+                var clip = original
+                clip.position -= start
+                if let predecessor = clip.crossfadeFrom, !ids.contains(predecessor) {
+                    clip.crossfadeFrom = nil
+                    clip.crossfadeWidth = nil
+                    clip.crossfadeBend = nil
+                    clip.manualCrossfade = nil
+                }
+                return clip
+            }
+            return lane
+        }
+        let sourceID = UUID()
+        let assetFolder = directory.appendingPathComponent(sourceID.uuidString, isDirectory: true)
+        let url = assetFolder.appendingPathComponent("合併方塊.wav")
+
+        do {
+            let inputs = try mixInputs(of: isolated)
+            let effects = Self.trackEffects(of: isolated.tracks)
+            try FileManager.default.createDirectory(at: assetFolder, withIntermediateDirectories: false)
+            stop()
+            busy = "正在另存合併音檔"
+            Task {
+                defer { withExtendedLifetime(folderAccess) {} }
+                do {
+                    let (rendered, analysis) = try await Task.detached(priority: .userInitiated) {
+                        _ = try await Self.renderPreMaster(inputs, to: url, effect: nil, trackEffects: effects,
+                                                           floatingPointOutput: true, preserveHeadroom: true,
+                                                           masterVolume: 1)
+                        let rendered = try AudioIO.load(url)
+                        return (rendered, SongAnalyzer.analyze(rendered))
+                    }.value
+
+                    let source = SourceMedia(id: sourceID, path: url.path, duration: rendered.duration,
+                        bpm: analysis.bpm, firstBeat: analysis.firstBeat, beatGridDiagnostics: analysis.beatGridDiagnostics,
+                        segments: [SourceSegment(title: "合併方塊", start: 0, end: rendered.duration)],
+                        waveform: analysis.waveform, preservesMixHeadroom: true)
+                    let merged = TimelineClip(source: source.id, title: "合併方塊", start: 0, end: source.duration,
+                                              position: start, transition: 0)
+                    audio[source.id] = rendered
+                    busy = nil
+                    change(label: "合併方塊") { project in
+                        project.sources.append(source)
+                        for index in project.tracks.indices {
+                            project.tracks[index].clips.removeAll { ids.contains($0.id) }
+                            for clipIndex in project.tracks[index].clips.indices {
+                                let clip = project.tracks[index].clips[clipIndex]
+                                if let predecessor = clip.crossfadeFrom, ids.contains(predecessor) {
+                                    project.tracks[index].clips[clipIndex].crossfadeFrom = nil
+                                    project.tracks[index].clips[clipIndex].crossfadeWidth = nil
+                                    project.tracks[index].clips[clipIndex].crossfadeBend = nil
+                                    project.tracks[index].clips[clipIndex].manualCrossfade = nil
+                                }
+                            }
+                        }
+                        if let insertionIndex, let lane = project.tracks.firstIndex(where: { $0.id == targetID }) {
+                            project.tracks[lane].clips.insert(merged, at: insertionIndex)
+                        } else {
+                            var lane = newLane
+                            lane.clips = [merged]
+                            project.tracks.append(lane)
+                        }
+                        assignSelection([merged.id], primary: merged.id, track: targetID)
+                    }
+                    status = "已合併為一個方塊，音檔已存入 Conformed Files"
+                } catch {
+                    busy = nil
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: assetFolder)
+                    self.error = error.localizedDescription
+                }
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 
     func groupSelectedClips() {
         guard busy == nil, canGroupSelectedClips else { return }
@@ -2208,12 +2395,16 @@ final class SessionModel: ObservableObject {
         guard busy == nil, let source = media(sourceID),
               validateBeatGrid(bpm: bpm, firstBeat: firstBeat, duration: source.duration) else { return }
         let cached = audio[sourceID]
-        let url = URL(fileURLWithPath: source.path)
+        let access = SandboxFileAccess.access(to: URL(fileURLWithPath: source.path))
+        let url = access.url
         let grid = BeatGridOverride(bpm: bpm, firstBeat: firstBeat)
         error = nil
         busy = recut == nil ? "正在依校正的拍點重新分析 \(source.label)" : "正在重新分析並切割 \(source.label)"
         Task {
-            defer { busy = nil }
+            defer {
+                withExtendedLifetime(access) {}
+                busy = nil
+            }
             do {
                 let (decoded, result, originalSections) = try await Task.detached(priority: .userInitiated) {
                     let decoded = try cached ?? AudioIO.load(url)
@@ -3271,6 +3462,131 @@ final class SessionModel: ObservableObject {
         return replacements
     }
 
+    private struct TargetLengthScope {
+        let laneIndex: Int
+        let lower: Int
+        let originals: [TimelineClip]
+        let base: TimelineClip
+    }
+
+    private func targetLengthScope(for clipID: UUID) -> TargetLengthScope? {
+        guard let laneIndex = session.tracks.firstIndex(where: { $0.clips.contains { $0.id == clipID } }),
+              let index = session.tracks[laneIndex].clips.firstIndex(where: { $0.id == clipID }) else { return nil }
+        let lane = session.tracks[laneIndex]
+        let clip = lane.clips[index]
+        guard let source = media(clip.source) else { return nil }
+        // Prefer the whole song: an uncut clip, or its automatic sections while still complete.
+        if let plan = recutPlan(for: source, in: lane, at: index),
+           let lower = lane.clips.firstIndex(where: { $0.id == plan.originalClips.first?.id }) {
+            var base = plan.whole
+            if plan.originalClips.count > 1 { base.title = source.label }
+            return TargetLengthScope(laneIndex: laneIndex, lower: lower, originals: plan.originalClips, base: base)
+        }
+        return TargetLengthScope(laneIndex: laneIndex, lower: index, originals: [clip], base: clip)
+    }
+
+    func targetLengthPreview(for clipID: UUID, target: Double, fit: TargetLengthFit) -> TargetLengthPreview? {
+        guard target.isFinite, target > 0, let scope = targetLengthScope(for: clipID),
+              let source = media(scope.base.source) else { return nil }
+        let slices = eightCountSlices(for: scope.base)
+        let sections = source.segments.map { TargetLengthSection(title: $0.title, start: $0.start, end: $0.end) }
+        let units = TargetLengthEditor.units(bounds: slices.map { ($0.start, $0.end) }, sections: sections)
+        guard let plan = TargetLengthEditor.plan(units: units, target: target * scope.base.rate, fit: fit) else {
+            return nil
+        }
+        return TargetLengthPreview(plan: plan, rate: scope.base.rate, clipCount: scope.originals.count)
+    }
+
+    func targetLengthMinimumDuration(for clipID: UUID) -> Double? {
+        guard let scope = targetLengthScope(for: clipID) else { return nil }
+        let slices = eightCountSlices(for: scope.base)
+        guard slices.count >= 3, let first = slices.first, let last = slices.last else { return nil }
+        return ((first.end - first.start) + (last.end - last.start)) / scope.base.rate
+    }
+
+    func applyTargetLength(_ target: Double, fit: TargetLengthFit, to clipID: UUID) {
+        guard busy == nil else { return }
+        guard let scope = targetLengthScope(for: clipID),
+              let preview = targetLengthPreview(for: clipID, target: target, fit: fit) else {
+            if fit == .atMost, let minimum = targetLengthMinimumDuration(for: clipID),
+               target + 0.000_001 < minimum {
+                error = AppText.format("目標太短，保留開頭和結尾至少需要 %.1f 秒。", minimum)
+            } else {
+                error = "指定長度需要這首歌的拍格，且片段至少有三個八拍。"
+            }
+            return
+        }
+        guard preview.plan.removesAudio else {
+            status = "目前長度已符合目標"
+            return
+        }
+        let parts = targetLengthClips(from: scope.base, runs: preview.plan.runs)
+        guard let first = parts.first, let last = parts.last else { return }
+        let originalIDs = Set(scope.originals.map(\.id))
+        let partIDs = Set(parts.map(\.id))
+        let anchors = crossfadePositionAnchors(excluding: originalIDs)
+        let laneID = session.tracks[scope.laneIndex].id
+        change(label: "指定長度自動剪") { project in
+            var track = project.tracks[scope.laneIndex]
+            track.clips.replaceSubrange(scope.lower..<(scope.lower + scope.originals.count), with: parts)
+            if track.automatic {
+                track.reflow(keepingPositions: anchors)
+            } else {
+                track.clips.sort { $0.position < $1.position }
+            }
+            project.tracks[scope.laneIndex] = track
+            // A fade that followed the old ending now follows the new last part.
+            for lane in project.tracks.indices {
+                for index in project.tracks[lane].clips.indices {
+                    let clip = project.tracks[lane].clips[index]
+                    if let from = clip.crossfadeFrom, originalIDs.contains(from), !partIDs.contains(clip.id) {
+                        project.tracks[lane].clips[index].crossfadeFrom = last.id
+                    }
+                }
+            }
+        }
+        assignSelection(partIDs, primary: first.id, track: laneID)
+        status = "已剪成 \(TargetLengthEditor.formatDuration(preview.duration))・刪除 \(preview.plan.removedCount) 個八拍"
+    }
+
+    /// Short source-handle crossfades keep each join on the beat grid without a click.
+    private func targetLengthClips(from base: TimelineClip, runs: [TargetLengthRun]) -> [TimelineClip] {
+        var parts: [TimelineClip] = []
+        for (index, run) in runs.enumerated() {
+            var part = base
+            let isLast = index == runs.count - 1
+            if let previous = parts.last {
+                part.id = UUID()
+                part.fadeIn = 0
+                part.fadeInBend = nil
+                part.transition = 0
+                part.manualCrossfade = nil
+                part.crossfadeFrom = previous.id
+                part.crossfadeWidth = 0.030
+                part.crossfadeBend = nil
+            }
+            if !isLast {
+                part.fadeOut = 0
+                part.fadeOutBend = nil
+                part.outPreset = nil
+                part.outEffectEnabled = nil
+                part.outBeatDivision = nil
+                part.outEffectRoute = nil
+                part.outEffectStrengthSetting = nil
+            }
+            part.title = runs.count > 1 ? run.title : base.title
+            part.start = run.start
+            part.end = run.end
+            part.position = parts.last?.finish ?? base.position
+            part.splitGroup = nil
+            part.analyzedRange = nil
+            part.fadeIn = min(part.fadeIn, part.duration)
+            part.fadeOut = min(part.fadeOut, part.duration)
+            parts.append(part)
+        }
+        return parts
+    }
+
     private func trimToBeats(_ beats: Int, clip: TimelineClip) {
         guard busy == nil, let end = beatBoundary(for: clip, after: beats),
               end - clip.start >= 0.020 else { return }
@@ -3579,13 +3895,27 @@ final class SessionModel: ObservableObject {
         guard dirty, !backupWriteInProgress, lastBackup != stamp else { return }
         let project = session
         let document = file
+        let projectAccess = document.map { SandboxFileAccess.access(to: projectParent(for: $0), writable: true) }
+        let customAccess = stamp.customDirectory.map { SandboxFileAccess.access(to: $0, writable: true) }
+        #if BEATBLOCKS_MAC_APP_STORE
+        // An automatic operation cannot request access. Keep recovery snapshots in the container
+        // until the user grants the project folder during an explicit save.
+        let backupDocument = projectAccess.flatMap {
+            FileManager.default.isWritableFile(atPath: $0.url.path) ? document : nil
+        }
+        #else
+        let backupDocument = document
+        #endif
         let id = recoveryID
         backupWriteInProgress = true
-        defer { backupWriteInProgress = false }
+        defer {
+            withExtendedLifetime((projectAccess, customAccess)) {}
+            backupWriteInProgress = false
+        }
         do {
             _ = try await Task.detached(priority: .utility) {
-                try SessionPackage.autoBackup(project, document: document, recoveryID: id,
-                                              retaining: stamp.retention, customDirectory: stamp.customDirectory)
+                try SessionPackage.autoBackup(project, document: backupDocument, recoveryID: id,
+                                              retaining: stamp.retention, customDirectory: customAccess?.url)
             }.value
             if recoveryID == id { lastBackup = stamp }
         } catch {
@@ -3599,7 +3929,7 @@ final class SessionModel: ObservableObject {
         panel.allowedContentTypes = [.beatBlocksSession]
         panel.directoryURL = SessionPackage.autoBackupDirectory(for: file, customDirectory: automaticBackupDirectory)
         guard panel.runModal() == .OK, let url = panel.url, confirmSwitch() else { return }
-        openSession(url)
+        openSession(url, selection: SandboxFileAccess.selected(url, writable: true))
     }
 
     func confirmClose() -> Bool { confirmSwitch() }
@@ -3609,15 +3939,13 @@ final class SessionModel: ObservableObject {
         let createsProject = saveAs || file == nil
         let destination: URL
         let mediaStorage: SessionMediaStorage
+        let scope: SandboxFileAccess.Access?
         if createsProject {
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.beatBlocksSession]
-            panel.nameFieldStringValue = (file?.deletingPathExtension().lastPathComponent
-                                          ?? importedAuditionSessionName ?? selectedSource?.label ?? "未命名") + ".beatblocks"
-            panel.directoryURL = projectDirectory?.deletingLastPathComponent() ?? file?.deletingLastPathComponent()
             let options = SessionMediaStorage.allCases
             let defaultStorage = SessionMediaStorage.current
             let title = AppText.label("這次儲存的音檔")
+            let defaultName = file?.deletingPathExtension().lastPathComponent
+                ?? importedAuditionSessionName ?? selectedSource?.label ?? "未命名"
             let popup = NSPopUpButton(frame: .zero, pullsDown: false)
             popup.addItems(withTitles: options.map { AppText.label($0.optionTitle) })
             popup.selectItem(at: options.firstIndex(of: defaultStorage) ?? 0)
@@ -3628,17 +3956,69 @@ final class SessionModel: ObservableObject {
             accessory.spacing = 10
             accessory.edgeInsets = NSEdgeInsets(top: 6, left: 4, bottom: 8, right: 4)
             accessory.setFrameSize(accessory.fittingSize)
+            #if BEATBLOCKS_MAC_APP_STORE
+            // SessionPackage creates a directory and its managed files next to the chosen name.
+            // NSSavePanel grants a single file, so ask for the destination directory instead.
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = AppText.label("儲存")
+            panel.title = AppText.label("選擇專案資料夾")
+            let name = NSTextField(string: defaultName)
+            name.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+            name.setAccessibilityLabel(AppText.label("專案名稱"))
+            let nameRow = NSStackView(views: [NSTextField(labelWithString: AppText.label("專案名稱")), name])
+            nameRow.orientation = .horizontal
+            nameRow.alignment = .firstBaseline
+            let fields = NSStackView(views: [nameRow, accessory])
+            fields.orientation = .vertical
+            fields.alignment = .leading
+            fields.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+            fields.setFrameSize(fields.fittingSize)
+            panel.accessoryView = fields
+            panel.isAccessoryViewDisclosed = true
+            #else
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.beatBlocksSession]
+            panel.nameFieldStringValue = defaultName + ".beatblocks"
             panel.accessoryView = accessory
+            #endif
+            panel.directoryURL = projectDirectory?.deletingLastPathComponent() ?? file?.deletingLastPathComponent()
             guard panel.runModal() == .OK, let url = panel.url else { return }
+            #if BEATBLOCKS_MAC_APP_STORE
+            let proposed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !proposed.isEmpty, proposed != ".", proposed != "..",
+                  proposed.rangeOfCharacter(from: CharacterSet(charactersIn: "/:\u{0000}")) == nil else {
+                error = AppText.label("請填寫有效的專案名稱。")
+                return
+            }
+            let folderAccess = SandboxFileAccess.selected(url, writable: true)
+            scope = folderAccess
+            let suffix = proposed.lowercased().hasSuffix(".beatblocks") ? "" : ".beatblocks"
+            destination = folderAccess.url.appendingPathComponent(proposed + suffix)
+            #else
             destination = url
+            scope = nil
+            #endif
             let index = popup.indexOfSelectedItem
             mediaStorage = options.indices.contains(index) ? options[index] : defaultStorage
         } else if let file {
-            destination = file
-            mediaStorage = SessionPackage.mediaStorage(for: file.resolvingSymlinksInPath().standardizedFileURL) ?? .current
+            #if BEATBLOCKS_MAC_APP_STORE
+            guard let folderAccess = requestProjectFolder(for: file) else { return }
+            scope = folderAccess
+            #else
+            scope = nil
+            #endif
+            let documentAccess = SandboxFileAccess.access(to: file, writable: true)
+            destination = documentAccess.url
+            mediaStorage = withExtendedLifetime(documentAccess) {
+                SessionPackage.mediaStorage(for: destination.resolvingSymlinksInPath().standardizedFileURL) ?? .current
+            }
         } else {
             return
         }
+        defer { withExtendedLifetime(scope) {} }
         guard canWrite(destination) else { return }
         do {
             let saved = try createsProject
@@ -3653,6 +4033,32 @@ final class SessionModel: ObservableObject {
             }
         } catch { self.error = error.localizedDescription }
     }
+
+    private func projectParent(for document: URL) -> URL {
+        let folder = document.deletingLastPathComponent()
+        guard folder.lastPathComponent == "Backup" else { return folder }
+        return SessionPackage.projectDirectory(containing: document) ?? folder.deletingLastPathComponent()
+    }
+
+    #if BEATBLOCKS_MAC_APP_STORE
+    private func requestProjectFolder(for document: URL, force: Bool = false) -> SandboxFileAccess.Access? {
+        let expected = projectParent(for: document).resolvingSymlinksInPath().standardizedFileURL
+        let existing = SandboxFileAccess.access(to: expected, writable: true)
+        if !force, FileManager.default.isWritableFile(atPath: existing.url.path) { return existing }
+        let panel = NSOpenPanel()
+        panel.title = AppText.label("選擇專案資料夾")
+        panel.message = AppText.format("請選擇包含「%@」的專案資料夾。", document.lastPathComponent)
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = expected
+        guard panel.runModal() == .OK, let folder = panel.url else { return nil }
+        guard folder.resolvingSymlinksInPath().standardizedFileURL.path == expected.path else {
+            error = AppText.format("請選擇包含「%@」的專案資料夾。", document.lastPathComponent)
+            return nil
+        }
+        return SandboxFileAccess.selected(folder, writable: true)
+    }
+    #endif
 
     private func adoptSavedProject(_ saved: SessionPackage.SaveResult) {
         let moved = saved.relocatedPaths.filter { $0.key != $0.value }
@@ -3685,11 +4091,12 @@ final class SessionModel: ObservableObject {
 
     func openRecentSession(_ url: URL) {
         guard busy == nil, url.resolvingSymlinksInPath() != file?.resolvingSymlinksInPath() else { return }
-        guard FileManager.default.isReadableFile(atPath: url.path) else {
+        let access = SandboxFileAccess.access(to: url)
+        guard FileManager.default.isReadableFile(atPath: access.url.path) else {
             error = "找不到 Session「\(url.lastPathComponent)」。請確認原本的專案資料夾或外接磁碟。"
             return
         }
-        if confirmSwitch() { openSession(url) }
+        if confirmSwitch() { openSession(access.url, selection: access) }
     }
 
     private func recordRecentSession(_ url: URL) {
@@ -3698,16 +4105,65 @@ final class SessionModel: ObservableObject {
         UserDefaults.standard.set(recentSessions.map(\.path), forKey: "beatblocks.recentSessions")
     }
 
-    func openSession(_ url: URL) {
-        if handleAuditionSessionSelection([url]) { return }
+    func openSession(_ requested: URL, selection: SandboxFileAccess.Access? = nil) {
+        if handleAuditionSessionSelection([requested]) { return }
         guard busy == nil else { return }
+        let documentAccess = selection ?? SandboxFileAccess.access(to: requested)
+        let url = documentAccess.url
         busy = "正在讀取 Session 與拍點資料"
         stop()
         Task {
-            defer { busy = nil }
+            let existingFolder = SandboxFileAccess.access(to: projectParent(for: url))
+            defer {
+                withExtendedLifetime((documentAccess, existingFolder)) {}
+                busy = nil
+            }
             do {
+                let projectOnDisk = try await Task.detached(priority: .userInitiated) {
+                    try SessionPackage.read(at: url)
+                }.value
+                #if BEATBLOCKS_MAC_APP_STORE
+                var project = projectOnDisk
+                var chosenFolder: SandboxFileAccess.Access?
+                defer { withExtendedLifetime(chosenFolder) {} }
+                if project.sources.contains(where: {
+                    !$0.path.hasPrefix("/") || ($0.stemPaths?.values.contains { !$0.hasPrefix("/") } ?? false)
+                }) {
+                    guard let access = requestProjectFolder(for: url, force: true) else { return }
+                    chosenFolder = access
+                    project = try await Task.detached(priority: .userInitiated) {
+                        try SessionPackage.read(at: url)
+                    }.value
+                }
+                let originalPaths = project.sources.map(\.path)
+                var selectedAssets: [SandboxFileAccess.Access] = []
+                defer { withExtendedLifetime(selectedAssets) {} }
+                for index in project.sources.indices {
+                    let source = project.sources[index]
+                    guard source.path.hasPrefix("/") else {
+                        throw SessionIssue(message: AppText.format("無法讀取「%@」的專案音檔。", source.label))
+                    }
+                    let original = URL(fileURLWithPath: source.path)
+                    let existing = SandboxFileAccess.access(to: original)
+                    let access: SandboxFileAccess.Access
+                    if FileManager.default.isReadableFile(atPath: existing.url.path) {
+                        access = existing
+                    } else if let granted = requestMissingSource(source, near: original.deletingLastPathComponent()) {
+                        access = granted
+                    } else {
+                        return
+                    }
+                    selectedAssets.append(access)
+                    project.sources[index].path = canonicalAudioURL(access.url).path
+                }
+                let didRelink = project.sources.map(\.path) != originalPaths
+                let projectToOpen = project
+                #else
+                let projectToOpen = projectOnDisk
+                let didRelink = false
+                #endif
                 let (loaded, sources, stems, missingStems) = try await Task.detached(priority: .userInitiated) {
-                    var loaded = try SessionPackage.read(at: url)
+                    var loaded = projectToOpen
                     guard loaded.version == 1, !loaded.tracks.isEmpty else {
                         throw SessionIssue(message: "這個 Session 的格式版本不支援。")
                     }
@@ -3766,7 +4222,7 @@ final class SessionModel: ObservableObject {
                 recoveryID = UUID()
                 lastBackup = nil
                 recordRecentSession(url)
-                dirty = false
+                dirty = didRelink
                 invalidateTimelineCache()
                 history.removeAll()
                 redoHistory.removeAll()
@@ -3785,23 +4241,39 @@ final class SessionModel: ObservableObject {
         if handleAuditionSessionSelection([url]) { return }
         if url.pathExtension.lowercased() == "beatblocks" {
             guard busy == nil, url != file, confirmSwitch() else { return }
-            openSession(url)
+            openSession(url, selection: SandboxFileAccess.selected(url, writable: true))
         } else {
             importSource(url)
         }
     }
 
+    #if BEATBLOCKS_MAC_APP_STORE
+    private func requestMissingSource(_ source: SourceMedia, near folder: URL) -> SandboxFileAccess.Access? {
+        let panel = NSOpenPanel()
+        panel.title = AppText.label("連結原始音檔")
+        panel.message = AppText.format("請選擇「%@」的原始音檔。", source.label)
+        panel.directoryURL = folder
+        panel.allowedContentTypes = [.audio]
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return SandboxFileAccess.selected(url)
+    }
+    #endif
+
     @discardableResult
     func handleAuditionSessionSelection(_ urls: [URL]) -> Bool {
-        guard let project = urls.first(where: AuditionSessionImport.isDocument) else { return false }
+        guard let selected = urls.first(where: AuditionSessionImport.isDocument) else { return false }
         guard busy == nil else { return true }
         guard urls.count == 1 else {
             error = AppText.label("一次只能轉換一個 Audition Session，請單獨開啟 .sesx 檔。")
             return true
         }
+        let documentAccess = SandboxFileAccess.selected(selected)
+        let project = documentAccess.url
         error = nil
         busy = "正在檢查 Audition 專案"
         Task {
+            let folderAccess = SandboxFileAccess.access(to: project.deletingLastPathComponent())
+            defer { withExtendedLifetime((documentAccess, folderAccess)) {} }
             do {
                 let plan = try await Task.detached(priority: .userInitiated) {
                     try AuditionSessionImport.inspect(project)
@@ -3809,9 +4281,11 @@ final class SessionModel: ObservableObject {
                 busy = nil
                 guard confirmAuditionImport(project, plan: plan), let relinked = relinkAuditionMedia(plan, project: project),
                       busy == nil else { return }
+                defer { withExtendedLifetime(relinked) {} }
+                let linkedURLs = relinked.mapValues(\.url)
                 busy = "正在轉換 Audition 專案"
                 let converted = try await Task.detached(priority: .userInitiated) {
-                    try AuditionSessionImport.load(plan, relinked: relinked)
+                    try AuditionSessionImport.load(plan, relinked: linkedURLs)
                 }.value
                 busy = nil
                 guard confirmSwitch() else { return }
@@ -3840,8 +4314,8 @@ final class SessionModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func relinkAuditionMedia(_ plan: AuditionSessionImport.Plan, project: URL) -> [String: URL]? {
-        var resolved: [String: URL] = [:]
+    private func relinkAuditionMedia(_ plan: AuditionSessionImport.Plan, project: URL) -> [String: SandboxFileAccess.Access]? {
+        var resolved: [String: SandboxFileAccess.Access] = [:]
         for media in plan.media where media.resolvedURL == nil {
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.audio]
@@ -3849,7 +4323,7 @@ final class SessionModel: ObservableObject {
             panel.message = AppText.format("請選擇「%@」的原始音檔。", media.name)
             panel.directoryURL = project.deletingLastPathComponent()
             guard panel.runModal() == .OK, let url = panel.url else { return nil }
-            resolved[media.id] = url
+            resolved[media.id] = SandboxFileAccess.selected(url)
         }
         return resolved
     }
@@ -3939,6 +4413,7 @@ final class SessionModel: ObservableObject {
     /// Mix inputs of `project`, which must share the current session's sources (source lookups still read `session`).
     private func mixInputs(of project: MusicSession) throws -> [MixClip] {
         var inputs: [MixClip] = []
+        let floatingBounces = Set(project.sources.lazy.filter { $0.preservesMixHeadroom == true }.map(\.id))
         let locations = timelinePlacements(project.tracks)
         var fixedByIncoming: [UUID: CrossfadeWindow] = [:]
         var timelineFades: [UUID: [TimelineFade]] = [:]
@@ -4010,8 +4485,8 @@ final class SessionModel: ObservableObject {
                                           gain: Float(track.volume * clip.gainLinear),
                                           timelineFades: timelineFades[clip.id] ?? [],
                                           outEffect: group.outEffect,
-                                          trackID: track.id, djMixer: track.djMixer,
-                                          gainPoints: clip.gainPoints ?? [],
+                                          trackID: track.id, preserveHeadroom: floatingBounces.contains(clip.source),
+                                          djMixer: track.djMixer, gainPoints: clip.gainPoints ?? [],
                                           pan: clip.pan, panPoints: clip.panPoints ?? [],
                                           continuousEffect: group.continuousEffect, additionalAudio: group.additionalAudio))
                 }
@@ -4416,11 +4891,35 @@ final class SessionModel: ObservableObject {
     }
 
     @discardableResult
-    func performExport(_ options: SessionExportOptions) -> Bool {
-        guard busy == nil, session.duration > 0, let url = options.outputURL, canWrite(url) else { return false }
+    func performExport(_ options: SessionExportOptions, folderSelection: SandboxFileAccess.Access? = nil) -> Bool {
+        guard busy == nil, session.duration > 0, let requested = options.outputURL else { return false }
+        let requestedFolder = requested.deletingLastPathComponent()
+        let access: SandboxFileAccess.Access
+        if let folderSelection, folderSelection.url.standardizedFileURL.path == requestedFolder.standardizedFileURL.path {
+            access = folderSelection
+        } else {
+            let existing = SandboxFileAccess.access(to: requestedFolder, writable: true)
+            #if BEATBLOCKS_MAC_APP_STORE
+            if FileManager.default.isWritableFile(atPath: existing.url.path) {
+                access = existing
+            } else {
+                let panel = NSOpenPanel()
+                panel.title = AppText.label("選擇匯出資料夾")
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.canCreateDirectories = true
+                panel.directoryURL = requestedFolder
+                guard panel.runModal() == .OK, let selected = panel.url else { return false }
+                access = SandboxFileAccess.selected(selected, writable: true)
+            }
+            #else
+            access = existing
+            #endif
+        }
         var isDirectory: ObjCBool = false
-        let folder = url.deletingLastPathComponent()
-        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        let url = access.url.appendingPathComponent(requested.lastPathComponent)
+        guard canWrite(url) else { return false }
+        guard FileManager.default.fileExists(atPath: access.url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             error = "請選擇已存在的匯出資料夾。"
             return false
         }
@@ -4450,7 +4949,10 @@ final class SessionModel: ObservableObject {
             exportOptionsPresented = false
             busy = "正在輸出混音"
             Task {
-                defer { busy = nil }
+                defer {
+                    withExtendedLifetime(access) {}
+                    busy = nil
+                }
                 do {
                     let duration = try await Task.detached(priority: .userInitiated) {
                         let wave = FileManager.default.temporaryDirectory.appendingPathComponent("BeatBlocks-Export-\(UUID()).wav")

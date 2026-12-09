@@ -26,8 +26,7 @@ struct SourceWorkspace: View {
     let onOriginal: (Bool) -> Void
     let onDJChange: (SourceAuditionSettings) -> Void
     let onOpenMastering: () -> Void
-    var onBeatGridApplied: ((UUID) -> Void)? = nil
-    var firstUseCalibrationGuide: FirstUseGuidePresentation? = nil
+    var tempoTap = 0
 
     @State private var zoom: Double?
     @State private var viewportFocus: TimelineFocus?
@@ -39,12 +38,15 @@ struct SourceWorkspace: View {
     @State private var stemsOpen = true
     @State private var continuousFXOpen = true
     @State private var inlineToolToReveal: InlineTool?
-    @State private var showsCalibrationFromGuide = false
+    @State private var calibrationStep = BeatGridGuideState.Step.calibrate
     @State private var insertEffectOpen = false
     @State private var firstBeatDraft: (sourceID: UUID, text: String)?
     @State private var firstBeatDragOrigin: Double?
     @GestureState private var draggingFirstBeat = false
     @AppStorage("beatblocks.sourceBeatGridControls") private var showBeatGridControls = true
+    @AppStorage(BeatGridGuideState.enabledPreference) private var tutorialEnabled = !BuildEdition.isMacAppStore
+    @AppStorage(BeatGridGuideState.completedPreference) private var tutorialCompleted = false
+    @AppStorage(BeatGridGuideState.resetPreference) private var tutorialReset = 0
     @AppStorage("beatblocks.sourcePlaybackFollow") private var playbackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.sourceQuantizationInterval") private var sourceQuantizationInterval: SourceQuantizationInterval = .eightBeats
     @AppStorage("beatblocks.sourceQuantizationLineWidth") private var sourceQuantizationLineWidth: SourceQuantizationLineWidth = .thin
@@ -55,12 +57,18 @@ struct SourceWorkspace: View {
     private let jade = BeatBlocksPalette.cue
     private let tileWidth: Double = 768
     private let rulerHeight: Double = 34
-    private var calibrationGuide: FirstUseGuidePresentation? {
-        BuildEdition.isPro ? firstUseCalibrationGuide : nil
+    private var tutorialStep: BeatGridGuideState.Step? {
+        guard showBeatGridControls, tutorialEnabled, !tutorialCompleted, model.busy == nil else { return nil }
+        return calibrationStep
     }
 
-    private var beatGridControlsVisible: Bool {
-        showBeatGridControls || showsCalibrationFromGuide || calibrationGuide != nil
+    private var calibrationTutorial: Binding<BeatGridGuideState.Step?> {
+        Binding {
+            tutorialStep
+        } set: { step in
+            if let step { calibrationStep = step }
+            else { tutorialCompleted = true }
+        }
     }
 
     var body: some View {
@@ -75,16 +83,12 @@ struct SourceWorkspace: View {
                             .frame(height: 43)
                         Divider()
                         toolRail(for: source, scale: scale)
-                        if let calibrationGuide {
-                            FirstUseGuideCard(presentation: calibrationGuide, pointer: .none)
-                                .frame(maxWidth: 535)
+                        if tutorialStep != nil {
+                            Rectangle().fill(panel)
+                                .frame(height: 44)
                                 .anchorPreference(key: FirstUseCalibrationAnchors.self, value: .bounds) {
                                     [.card: $0]
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .frame(maxWidth: .infinity)
-                                .background(panel)
                         }
                         Divider()
                         GeometryReader { plot in
@@ -93,17 +97,25 @@ struct SourceWorkspace: View {
                         transportBar { zoomControls(for: source, scale: scale, limits: limits) }
                     }
                     .overlayPreferenceValue(FirstUseCalibrationAnchors.self) { anchors in
-                        if let actions = anchors[.actions], let card = anchors[.card] {
+                        if let tutorialStep, let control = anchors[.control], let card = anchors[.card] {
                             GeometryReader { geometry in
-                                let cardBounds = geometry[card]
-                                let x = min(cardBounds.maxX - 9, max(cardBounds.minX + 9, geometry[actions].midX))
-                                Image(systemName: "arrowtriangle.up.fill")
-                                    .font(.system(size: 7, weight: .semibold))
-                                    .foregroundStyle(jade)
-                                    .position(x: x, y: cardBounds.minY - 3)
+                                let row = geometry[card]
+                                let controlX = geometry[control].midX
+                                if controlX >= row.minX, controlX <= row.maxX {
+                                    let width = min(360, max(1, row.width - 20))
+                                    let center = min(row.maxX - width / 2 - 10, max(row.minX + width / 2 + 10, controlX))
+                                    let arrowX = min(center + width / 2 - 9, max(center - width / 2 + 9, controlX))
+                                    BeatGridGuideHint(step: tutorialStep) { tutorialCompleted = true }
+                                        .frame(width: width)
+                                        .position(x: center, y: row.midY + 3)
+                                    Image(systemName: "arrowtriangle.up.fill")
+                                        .font(.system(size: 7, weight: .semibold))
+                                        .foregroundStyle(jade)
+                                        .position(x: arrowX, y: row.minY + 5)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
                             }
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
                         }
                     }
                     .onChange(of: zoomRequest?.id) { _, _ in
@@ -141,14 +153,16 @@ struct SourceWorkspace: View {
             insertEffectOpen = false
             firstBeatDraft = nil
             firstBeatDragOrigin = nil
+            calibrationStep = .calibrate
             reveal(TimelineFocus(time: 0))
         }
         .onChange(of: model.selectedSource?.wholeSongStemParts) { _, _ in stemDraft = nil }
-        .onChange(of: calibrationGuide != nil, initial: true) { _, showing in
-            if showing, !showBeatGridControls { showsCalibrationFromGuide = true }
-        }
-        .onChange(of: beatGridControlsVisible) { _, visible in
-            if !visible { firstBeatDraft = nil }
+        .onChange(of: tutorialReset) { _, _ in calibrationStep = .calibrate }
+        .onChange(of: showBeatGridControls) { _, visible in
+            if !visible {
+                firstBeatDraft = nil
+                calibrationStep = .calibrate
+            }
         }
     }
 
@@ -195,7 +209,7 @@ struct SourceWorkspace: View {
         let progress = model.stemProgress.flatMap { $0.sourceID == source.id ? $0 : nil }
         let showsStems = BuildEdition.isPro && stemsOpen
         let showsContinuousFX = BuildEdition.isPro && continuousFXOpen
-        let toolRowHeight: CGFloat = beatGridControlsVisible || showsContinuousFX ? 77 : 64
+        let toolRowHeight: CGFloat = showBeatGridControls || showsContinuousFX ? 77 : 64
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 sourceActions(for: source, progress: progress)
@@ -212,28 +226,28 @@ struct SourceWorkspace: View {
                 }
             }
             .frame(height: showDJControls ? 77 : 42)
-            if beatGridControlsVisible || showsStems || showsContinuousFX {
+            if showBeatGridControls || showsStems || showsContinuousFX {
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
                         HStack(spacing: 0) {
-                            if beatGridControlsVisible {
+                            if showBeatGridControls {
                                 BeatGridControls(model: model, source: source, sourceCursor: cursor, layout: .strip,
                                                  firstBeatDraft: firstBeatInput(for: source),
-                                                 calibrationScale: scale, onApplied: onBeatGridApplied,
-                                                 highlightsFirstUseActions: calibrationGuide != nil)
+                                                 calibrationScale: scale,
+                                                 tempoTap: tempoTap, tutorial: calibrationTutorial)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(source.id)
                                     .id(InlineTool.beatGrid)
                             }
                             if showsStems {
-                                if beatGridControlsVisible { toolRailDivider }
+                                if showBeatGridControls { toolRailDivider }
                                 stemStrip(for: source, progress: progress)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(InlineTool.stems)
                             }
                             if showsContinuousFX {
-                                if beatGridControlsVisible || showsStems { toolRailDivider }
+                                if showBeatGridControls || showsStems { toolRailDivider }
                                 continuousFXStrip
                                     .id(InlineTool.continuousFX)
                             }
@@ -247,8 +261,8 @@ struct SourceWorkspace: View {
                         guard !Task.isCancelled else { return }
                         proxy.scrollTo(inlineToolToReveal, anchor: .leading)
                     }
-                    .task(id: calibrationGuide != nil) {
-                        guard calibrationGuide != nil else { return }
+                    .task(id: tutorialStep != nil) {
+                        guard tutorialStep != nil else { return }
                         await Task.yield()
                         guard !Task.isCancelled else { return }
                         proxy.scrollTo(InlineTool.beatGrid, anchor: .leading)
@@ -276,20 +290,6 @@ struct SourceWorkspace: View {
         .padding(.horizontal, 10)
         .fixedSize(horizontal: true, vertical: false)
         .disabled(model.busy != nil)
-    }
-
-    private func toggleBeatGridControls() {
-        if beatGridControlsVisible {
-            calibrationGuide?.dismiss()
-            showsCalibrationFromGuide = false
-            if showBeatGridControls {
-                toggleInline(.beatGrid, open: $showBeatGridControls)
-            } else if inlineToolToReveal == .beatGrid {
-                inlineToolToReveal = nil
-            }
-        } else {
-            toggleInline(.beatGrid, open: $showBeatGridControls)
-        }
     }
 
     private func toggleInline(_ tool: InlineTool, open: Binding<Bool>) {
@@ -320,10 +320,12 @@ struct SourceWorkspace: View {
 
     private func sourceActions(for source: SourceMedia, progress: StemPreparationProgress?) -> some View {
         HStack(spacing: 5) {
-            Button("拍格校正", systemImage: "metronome", action: toggleBeatGridControls)
-                .buttonStyle(EditorButton(primary: beatGridControlsVisible))
-                .accessibilityAddTraits(beatGridControlsVisible ? .isSelected : [])
-                .help("在波形上方顯示或隱藏拍格校正")
+            Button("拍格校正", systemImage: "metronome") {
+                toggleInline(.beatGrid, open: $showBeatGridControls)
+            }
+            .buttonStyle(EditorButton(primary: showBeatGridControls))
+            .accessibilityAddTraits(showBeatGridControls ? .isSelected : [])
+            .help("在波形上方顯示或隱藏拍格校正")
             if BuildEdition.isPro {
                 Button { toggleInline(.stems, open: $stemsOpen) } label: {
                     if progress != nil {
@@ -545,7 +547,7 @@ struct SourceWorkspace: View {
         let tiles = SourceWaveformViewport.displayedTiles(documentWidth: width, viewportWidth: viewport.width,
             tileWidth: tileWidth, scale: scale, measured: visible,
             focus: wheelFocus?.scale == scale ? wheelFocus : (focusPending ? viewportFocus : nil))
-        let firstBeat = beatGridControlsVisible
+        let firstBeat = showBeatGridControls
             ? SourceFirstBeatCalibration.time(from: firstBeatInput(for: source).wrappedValue, in: source) ?? source.firstBeat
             : source.firstBeat
         let markers = (source.sourceMarkers ?? []).filter { marker in
@@ -599,7 +601,7 @@ struct SourceWorkspace: View {
                     Rectangle().fill(jade)
                         .frame(width: 1.5, height: height)
                         .overlay(alignment: .top) {
-                            if calibrationGuide != nil {
+                            if tutorialStep == .calibrate {
                                 Image(systemName: "arrowtriangle.down.fill")
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(jade)
@@ -614,7 +616,7 @@ struct SourceWorkspace: View {
                 .accessibilityHidden(true)
             }
             .overlay(alignment: .topLeading) {
-                if beatGridControlsVisible, firstBeat.isFinite {
+                if showBeatGridControls, firstBeat.isFinite {
                     calibrationLine(for: source, at: firstBeat, scale: scale, height: height)
                 }
             }

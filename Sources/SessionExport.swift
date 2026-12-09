@@ -100,11 +100,25 @@ enum SessionExport {
         try manager.createDirectory(at: staging, withIntermediateDirectories: false,
                                     attributes: [.posixPermissions: 0o700])
         defer { try? manager.removeItem(at: staging) }
+        let mediaStaging: URL
+        #if BEATBLOCKS_MAC_APP_STORE
+        if options.format == .mp3 {
+            // The bundled LAME process inherits the static sandbox, not the selected-folder grant.
+            mediaStaging = manager.temporaryDirectory.appendingPathComponent("BeatBlocks-Encode-\(UUID().uuidString)")
+            try manager.createDirectory(at: mediaStaging, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
+        } else {
+            mediaStaging = staging
+        }
+        #else
+        mediaStaging = staging
+        #endif
+        defer { if mediaStaging != staging { try? manager.removeItem(at: mediaStaging) } }
 
         let sampleRate = options.format == .wav ? options.sampleRate : .hz48000
         let bits = options.format == .wav ? options.bitDepth : .pcm24
         let channels = options.format == .wav ? options.channels : .stereo
-        let wave = staging.appendingPathComponent("mix.wav")
+        let wave = mediaStaging.appendingPathComponent("mix.wav")
         let length = try encodeWave(from: mix, to: wave, range: range,
                                     sampleRate: sampleRate, bits: bits, channels: channels)
         let start = range?.lowerBound ?? 0
@@ -124,17 +138,23 @@ enum SessionExport {
             }
             final = wave
         case .mp3:
-            let encoded = staging.appendingPathComponent("mix.mp3")
+            let encoded = mediaStaging.appendingPathComponent("mix.mp3")
             try MP3Export.convert(sourceWAV: wave, to: encoded)
             if !relative.isEmpty || title != nil {
-                let tagged = staging.appendingPathComponent("tagged.mp3")
+                let tagged = mediaStaging.appendingPathComponent("tagged.mp3")
                 try writeMP3Metadata(from: encoded, to: tagged, markers: relative, duration: length, title: title)
                 final = tagged
             } else {
                 final = encoded
             }
         }
-        try publish(final, to: destination, replacing: replaceExisting)
+        if mediaStaging != staging {
+            let outgoing = staging.appendingPathComponent(final.lastPathComponent)
+            try manager.copyItem(at: final, to: outgoing)
+            try publish(outgoing, to: destination, replacing: replaceExisting)
+        } else {
+            try publish(final, to: destination, replacing: replaceExisting)
+        }
         return length
     }
 

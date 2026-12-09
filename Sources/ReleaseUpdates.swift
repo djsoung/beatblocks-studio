@@ -211,7 +211,12 @@ private struct BeatBlocksReleaseUpdates: ViewModifier {
 
 extension View {
     @MainActor
+    @ViewBuilder
     func releaseUpdates() -> some View {
-        modifier(BeatBlocksReleaseUpdates())
+        if BuildEdition.isMacAppStore {
+            self
+        } else {
+            modifier(BeatBlocksReleaseUpdates())
+        }
     }
 }

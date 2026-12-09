@@ -2,7 +2,6 @@ import Foundation
 
 enum FirstUseTip: String, CaseIterable {
     case importSong
-    case calibrateFirstBeat
     case eightCounts
     case stem
     case continuousEffects
@@ -12,8 +11,6 @@ enum FirstUseTip: String, CaseIterable {
         switch self {
         case .importSong:
             "如果拍子不準，請到「單曲」做調整。"
-        case .calibrateFirstBeat:
-            "請把播放指針移到歌曲的第一拍，先按「校準第一拍」，再按「套用拍格」，讓格線對齊拍點。"
         case .eightCounts:
             "選取你想保留的八拍段落，再按「保留所選」。未選取的段落會從編輯結果中移除，保留的段落會依原本順序自動接起來。原始歌曲不會被刪除。"
         case .stem:

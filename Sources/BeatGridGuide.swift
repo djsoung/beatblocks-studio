@@ -1,39 +1,39 @@
 import SwiftUI
 
-struct BeatGridGuideBanner: View {
-    let notice: BeatGridGuideState.Notice
-    let close: () -> Void
+struct BeatGridGuideHint: View {
+    let step: BeatGridGuideState.Step
+    let dismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(AppText.label(notice.title))
-                    .font(.system(size: 12, weight: .semibold))
-                Text(AppText.label(notice.directions))
-                    .font(.system(size: 11))
-                    .foregroundStyle(BeatBlocksPalette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: close) {
+        HStack(spacing: 7) {
+            Image(systemName: "lightbulb")
+                .foregroundStyle(BeatBlocksPalette.cue)
+                .accessibilityHidden(true)
+            Text(AppText.label(step.instructions))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("關閉拍格提示")
-            .help("關閉拍格提示")
+            .foregroundStyle(BeatBlocksPalette.secondary)
+            .accessibilityLabel(AppText.label("略過拍格教學"))
+            .accessibilityIdentifier("dismiss-beat-grid-tutorial")
         }
-        .padding(.vertical, 8)
-        .padding(.leading, 10)
-        .padding(.trailing, 5)
-        .background(BeatBlocksPalette.cue.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(BeatBlocksPalette.ink)
+        .padding(.leading, 9)
+        .padding(.trailing, 3)
+        .padding(.vertical, 2)
+        .background(BeatBlocksPalette.control, in: RoundedRectangle(cornerRadius: 6))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(BeatBlocksPalette.cue.opacity(0.28), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(BeatBlocksPalette.cue.opacity(0.45))
                 .allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(step == .calibrate ? "beat-grid-tutorial-calibrate" : "beat-grid-tutorial-apply")
     }
 }

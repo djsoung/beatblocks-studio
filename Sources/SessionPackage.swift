@@ -107,7 +107,9 @@ enum SessionPackage {
 
     static func projectDirectory(containing document: URL) -> URL? {
         guard document.isFileURL else { return nil }
-        let folder = document.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let access = SandboxFileAccess.access(to: document.deletingLastPathComponent())
+        defer { withExtendedLifetime(access) {} }
+        let folder = access.url.resolvingSymlinksInPath().standardizedFileURL
         if hasLayoutMarker(in: folder) { return folder }
         if folder.lastPathComponent == backupsName {
             let parent = folder.deletingLastPathComponent()
@@ -229,8 +231,19 @@ enum SessionPackage {
     }
 
     static func mergedDirectory(for document: URL) -> URL? {
+        assetDirectory(mergedName, for: document)
+    }
+
+    static func conformedDirectory(for document: URL) -> URL? {
+        guard !isBackup(document) else { return nil }
+        return assetDirectory(conformedName, for: document)
+    }
+
+    private static func assetDirectory(_ name: String, for document: URL) -> URL? {
         guard let root = projectDirectory(containing: document) else { return nil }
-        let path = root.appendingPathComponent(mergedName, isDirectory: true)
+        let access = SandboxFileAccess.access(to: root)
+        defer { withExtendedLifetime(access) {} }
+        let path = root.appendingPathComponent(name, isDirectory: true)
         guard contains(path, within: root),
               let flags = try? path.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
               flags.isDirectory == true, flags.isSymbolicLink != true else { return nil }
@@ -243,9 +256,11 @@ enum SessionPackage {
     }
 
     static func read(at document: URL) throws -> MusicSession {
-        let data = try Data(contentsOf: document)
+        let access = SandboxFileAccess.access(to: document)
+        defer { withExtendedLifetime(access) {} }
+        let data = try Data(contentsOf: access.url)
         var project = try JSONDecoder().decode(MusicSession.self, from: data)
-        guard let root = projectDirectory(containing: document) else { return project }
+        guard let root = projectDirectory(containing: access.url) else { return project }
         for index in project.sources.indices {
             var source = project.sources[index]
             source.path = try openedPath(source.path, from: sourceFolders, inside: root)
@@ -351,8 +366,19 @@ enum SessionPackage {
             var storedStems: [String: String] = [:]
             var openedStems: [String: String] = [:]
             for (part, path) in stems.sorted(by: { $0.key < $1.key }) {
-                if mediaStorage == .copyInProject && readableAsset(at: path) == nil {
+                let access = path.hasPrefix("/") && !path.contains("\0")
+                    ? SandboxFileAccess.access(to: URL(fileURLWithPath: path)) : nil
+                defer { withExtendedLifetime(access) {} }
+                if mediaStorage == .copyInProject && readableAsset(at: access?.url.path ?? path) == nil {
+                    #if BEATBLOCKS_MAC_APP_STORE
+                    // A Lite save cannot silently drop a Pro project's ungranted stem references.
+                    if path.hasPrefix("/"), !path.contains("\0") {
+                        storedStems[part] = path
+                        openedStems[part] = path
+                    }
+                    #else
                     prepared.missingStemCount += 1
+                    #endif
                     continue
                 }
                 let stored = try storedAsset(path, categories: [conformedName], sourceID: source.id,
@@ -372,10 +398,18 @@ enum SessionPackage {
     private static func storedAsset(_ path: String, categories: [String], sourceID: UUID, mediaStorage: SessionMediaStorage,
                                     storage: URL, staging: URL, writes: inout AssetWrites) throws -> String {
         guard path.hasPrefix("/"), !path.contains("\0") else { throw unsafeProjectPath() }
-        let asset = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let access = SandboxFileAccess.access(to: URL(fileURLWithPath: path))
+        defer { withExtendedLifetime(access) {} }
+        let asset = access.url.resolvingSymlinksInPath().standardizedFileURL
         let managed = managedPath(for: asset, categories: categories, root: storage)
-        if mediaStorage == .referenceOriginal { return managed ?? path }
-        guard let original = readableAsset(at: path) else {
+        if mediaStorage == .referenceOriginal {
+            #if BEATBLOCKS_MAC_APP_STORE
+            return managed ?? access.url.path
+            #else
+            return managed ?? path
+            #endif
+        }
+        guard let original = readableAsset(at: asset.path) else {
             let name = URL(fileURLWithPath: path).lastPathComponent
             throw SessionIssue(message: "找不到可複製的音檔「\(name)」。請確認原始音檔與分離聲部仍在原位。")
         }

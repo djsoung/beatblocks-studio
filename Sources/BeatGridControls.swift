@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct FirstUseCalibrationAnchors: PreferenceKey {
-    enum Target: Hashable { case actions, card }
+    enum Target: Hashable { case control, card }
 
     static let defaultValue: [Target: Anchor<CGRect>] = [:]
 
@@ -24,8 +24,8 @@ struct BeatGridControls: View {
     var firstBeatDraft: Binding<String>? = nil
     var permitsTimelineRecut = true
     var calibrationScale: Double? = nil
-    var onApplied: ((UUID) -> Void)? = nil
-    var highlightsFirstUseActions = false
+    var tempoTap = 0
+    var tutorial: Binding<BeatGridGuideState.Step?>? = nil
 
     @State private var tempoText = ""
     @State private var localFirstBeatText = ""
@@ -47,6 +47,9 @@ struct BeatGridControls: View {
         }
         .onAppear(perform: loadValues)
         .onChange(of: source.id) { _, _ in loadValues() }
+        .onChange(of: tempoTap) { _, _ in
+            if layout == .strip, model.busy == nil, focusedField == nil { tapTempo() }
+        }
         .onChange(of: source.bpm) { _, value in tempoText = value.map(display) ?? "" }
         .onChange(of: source.firstBeat) { _, value in firstBeatInput.wrappedValue = display(value) }
         .accessibilityElement(children: .contain)
@@ -107,10 +110,7 @@ struct BeatGridControls: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     stripLabel("拍速 BPM")
-                    HStack(spacing: 6) {
-                        tempoField.frame(width: 64)
-                        tapButton
-                    }
+                    tempoField.frame(width: 64)
                 }
                 .disabled(model.busy != nil)
                 stripSeparator
@@ -125,24 +125,13 @@ struct BeatGridControls: View {
                 stripSeparator
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        playheadButton
-                        applyButton
-                    }
-                    .anchorPreference(key: FirstUseCalibrationAnchors.self, value: .bounds) {
-                        highlightsFirstUseActions ? [.actions: $0] : [:]
-                    }
-                    .overlay {
-                        if highlightsFirstUseActions {
-                            RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(jade.opacity(0.7), lineWidth: 1)
-                                .padding(-3)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+                        tutorialAnchor(.calibrate, around: playheadButton)
+                        tutorialAnchor(.apply, around: applyButton)
                     }
                     HStack(spacing: 6) { analysisButtons }
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                tapButton.disabled(model.busy != nil)
             }
             .font(.system(size: 12))
             .textFieldStyle(.roundedBorder)
@@ -190,8 +179,34 @@ struct BeatGridControls: View {
     }
 
     private var tapButton: some View {
-        Button("跟著拍點按", systemImage: "hand.tap", action: tapTempo)
-            .help("連續跟拍點按至少四下，估算 BPM")
+        Button(action: tapTempo) {
+            HStack(spacing: 6) {
+                Label("跟著拍點按", systemImage: "hand.tap")
+                if layout == .strip {
+                    Text(verbatim: "Tab")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .help("連續跟拍點按至少四下，估算 BPM")
+    }
+
+    private func tutorialAnchor<Control: View>(_ step: BeatGridGuideState.Step, around control: Control) -> some View {
+        let highlighted = tutorial?.wrappedValue == step
+        return control
+            .anchorPreference(key: FirstUseCalibrationAnchors.self, value: .bounds) {
+                highlighted ? [.control: $0] : [:]
+            }
+            .overlay {
+                if highlighted {
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(jade.opacity(0.8), lineWidth: 1)
+                        .padding(-2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 
     @ViewBuilder private var nudgeButtons: some View {
@@ -226,6 +241,7 @@ struct BeatGridControls: View {
             firstBeatInput.wrappedValue = SourceFirstBeatCalibration.draft(time, in: source, scale: calibrationScale)
             applied = false
             focusedField = nil
+            if tutorial?.wrappedValue == .calibrate { tutorial?.wrappedValue = .apply }
         }
         .help(canLocate
               ? "以播放頭位置設定第一拍，再按套用拍格"
@@ -240,7 +256,7 @@ struct BeatGridControls: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(jade)
-        .disabled(tempo == nil || firstBeat == nil || !hasChanges || model.busy != nil)
+        .disabled(tempo == nil || firstBeat == nil || !canApply || model.busy != nil)
     }
 
     @ViewBuilder private var analysisButtons: some View {
@@ -278,6 +294,7 @@ struct BeatGridControls: View {
     }
 
     private var hasChanges: Bool { tempo != source.bpm || firstBeat != source.firstBeat }
+    private var canApply: Bool { hasChanges || tutorial?.wrappedValue == .apply }
 
     private var validationMessage: String? {
         if !tempoText.isEmpty && tempo == nil { return "BPM 須介於 20 到 400。" }
@@ -286,12 +303,12 @@ struct BeatGridControls: View {
     }
 
     private func apply() {
-        guard model.busy == nil, hasChanges, let tempo, let firstBeat else { return }
-        model.updateBeatGrid(source.id, bpm: tempo, firstBeat: firstBeat)
+        guard model.busy == nil, canApply, let tempo, let firstBeat else { return }
+        if hasChanges { model.updateBeatGrid(source.id, bpm: tempo, firstBeat: firstBeat) }
         if let saved = model.media(source.id), saved.bpm == tempo, saved.firstBeat == firstBeat {
             focusedField = nil
             applied = true
-            onApplied?(source.id)
+            if tutorial?.wrappedValue != nil { tutorial?.wrappedValue = nil }
         }
     }
 

@@ -47,6 +47,10 @@ struct AppSettingsView: View {
     @AppStorage("beatblocks.appearance") private var appearance: AppAppearance = .dark
     @AppStorage("beatblocks.exportFormat") private var preferredExport: SessionExportFormat = .wav
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
+    @AppStorage(BeatGridGuideState.enabledPreference) private var tutorialHintsEnabled = !BuildEdition.isMacAppStore
+    @AppStorage(BeatGridGuideState.completedPreference) private var beatGridTutorialCompleted = false
+    @AppStorage(BeatGridGuideState.resetPreference) private var tutorialHintsReset = 0
+    @AppStorage(FirstUseGuideState.seenPreference) private var seenFirstUseTips = ""
     @AppStorage("beatblocks.trackHeight") private var laneHeight = 112.0
     @AppStorage("beatblocks.shortcutProfile") private var shortcutProfile: ShortcutProfile = .beatBlocks
     @AppStorage("beatblocks.showChannelLines") private var showChannelLines = true
@@ -91,7 +95,7 @@ struct AppSettingsView: View {
                 .padding(.leading, 9)
                 .padding(.bottom, 4)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(SettingsPage.allCases, id: \.self) { page in
+            ForEach(SettingsPage.available, id: \.self) { page in
                 let selected = page == selectedPage
                 Button {
                     selectedPage = page
@@ -161,6 +165,14 @@ struct AppSettingsView: View {
             }
             Slider(value: $laneHeight, in: TimelineZoom.trackHeightLimits) { Text("音軌高度") }
             Toggle("顯示左右聲道線", isOn: $showChannelLines)
+        }
+        Section("提示與教學") {
+            Toggle("顯示提示與教學", isOn: $tutorialHintsEnabled)
+            Button("重置教學提示", systemImage: "arrow.counterclockwise") {
+                beatGridTutorialCompleted = false
+                seenFirstUseTips = ""
+                tutorialHintsReset &+= 1
+            }
         }
         Section("系統資訊") {
             LabeledContent("實體記憶體", value: ByteCountFormatter.string(
@@ -254,12 +266,17 @@ struct AppSettingsView: View {
         panel.canCreateDirectories = true
         panel.directoryURL = customBackupFolder
         guard panel.runModal() == .OK, let folder = panel.url else { return }
-        autoBackupPath = folder.standardizedFileURL.path
+        let access = SandboxFileAccess.selected(folder, writable: true)
+        autoBackupPath = access.url.standardizedFileURL.path
     }
 }
 
 private enum SettingsPage: CaseIterable {
     case interface, playback, audio, saving, backup, shortcuts, export, updates
+
+    static var available: [Self] {
+        BuildEdition.isMacAppStore ? allCases.filter { $0 != .shortcuts && $0 != .updates } : allCases
+    }
 
     var title: LocalizedStringKey {
         switch self {

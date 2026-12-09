@@ -124,6 +124,7 @@ extension View {
                          onSelectTool: @escaping (TimelineTool) -> Void, onGainLine: @escaping () -> Void,
                          onTimelineZoom: @escaping (Double) -> Void, onToggleWorkspace: @escaping () -> Void,
                          onArrangementPad: ((Int) -> Void)? = nil,
+                         onTapTempo: (() -> Void)? = nil,
                          onOptionChange: @escaping (Bool) -> Void = { _ in },
                          loopPlaybackShortcutEnabled: Bool = true,
                          profile: ShortcutProfile = .beatBlocks,
@@ -133,7 +134,7 @@ extension View {
                              onSourcePlayback: onSourcePlayback, onSourceMarker: onSourceMarker,
                              onSelectTool: onSelectTool, onGainLine: onGainLine,
                              onTimelineZoom: onTimelineZoom, onToggleWorkspace: onToggleWorkspace,
-                             onArrangementPad: onArrangementPad,
+                             onArrangementPad: onArrangementPad, onTapTempo: onTapTempo,
                              onOptionChange: onOptionChange,
                              loopPlaybackShortcutEnabled: loopPlaybackShortcutEnabled,
                              profile: profile, onProfileAction: onProfileAction)
@@ -154,6 +155,7 @@ private struct EditorKeyHandler: NSViewRepresentable {
     let onTimelineZoom: (Double) -> Void
     let onToggleWorkspace: () -> Void
     let onArrangementPad: ((Int) -> Void)?
+    let onTapTempo: (() -> Void)?
     let onOptionChange: (Bool) -> Void
     let loopPlaybackShortcutEnabled: Bool
     let profile: ShortcutProfile
@@ -175,6 +177,7 @@ private struct EditorKeyHandler: NSViewRepresentable {
         nsView.onTimelineZoom = onTimelineZoom
         nsView.onToggleWorkspace = onToggleWorkspace
         nsView.onArrangementPad = onArrangementPad
+        nsView.onTapTempo = onTapTempo
         nsView.onOptionChange = onOptionChange
         nsView.loopPlaybackShortcutEnabled = loopPlaybackShortcutEnabled
         nsView.profile = profile
@@ -196,6 +199,7 @@ private final class KeyMonitorView: NSView {
     var onTimelineZoom: (Double) -> Void = { _ in }
     var onToggleWorkspace: () -> Void = {}
     var onArrangementPad: ((Int) -> Void)?
+    var onTapTempo: (() -> Void)?
     var onOptionChange: (Bool) -> Void = { _ in }
     var loopPlaybackShortcutEnabled = true
     var profile: ShortcutProfile = .beatBlocks
@@ -239,6 +243,10 @@ private final class KeyMonitorView: NSView {
 
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = shortcutCharacter(event)
+        if event.keyCode == 48, modifiers.isEmpty, !event.modifierFlags.contains(.function), let onTapTempo {
+            if !event.isARepeat { onTapTempo() }
+            return nil
+        }
         if modifiers.isEmpty, let onArrangementPad, let key, let index = ArrangementPadShortcut.index(for: key) {
             if !event.isARepeat { onArrangementPad(index) }
             return nil

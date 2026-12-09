@@ -68,6 +68,7 @@ struct ShortcutGuide: View {
     private var shared: [Entry] {
         [
             .init("Space", "播放／暫停"), .init("L", "切換循環播放"), .init("0", "切換單曲與多軌"),
+            .init("Tab", "跟著拍點按（單曲拍格校正）"),
             .init("+ / = / −", "放大／縮小波形與時間軸"), .init("M", "加入標記"),
             .init("⌘Z", "復原"), .init("⇧⌘Z", "重做"),
             .init("↑ / ↓", "微調有焦點的旋鈕或推桿"),

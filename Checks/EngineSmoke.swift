@@ -3300,34 +3300,188 @@ func checkSingleSongMasteringMonitor(in directory: URL) async throws {
     print("Single-song mastering monitor: dry and processed signal, rendered-time seek, cache, and scope isolation verified")
 }
 
-private func checkBeatGridGuide() throws {
-    let first = UUID()
-    let other = UUID()
-    var guide = BeatGridGuideState()
-    guard guide.notice == nil else { throw CheckFailure(message: "Beat-grid guide appeared before import") }
-    guide.didLoad(first)
-    guard guide.notice == .calibration(first) else { throw CheckFailure(message: "New song guide did not appear") }
-    guide.dismiss()
-    guide.didLoad(first)
-    guard guide.notice == nil else { throw CheckFailure(message: "Dismissed guide reappeared for the same song") }
-    guide.didLoad(other)
-    guide.didApplyGrid(to: other)
-    guard guide.notice == nil else { throw CheckFailure(message: "Recut guide appeared before returning to multitrack") }
-    guide.returnedToMultitrack { $0 == other }
-    guard guide.notice == .recut(other) else { throw CheckFailure(message: "Recut guide did not appear on return") }
-    guide.dismiss()
-    guide.returnedToMultitrack { _ in true }
-    guard guide.notice == nil else { throw CheckFailure(message: "Recut guide repeated without a new calibration") }
-    guide.didApplyGrid(to: first)
-    guide.returnedToMultitrack { _ in false }
-    guard guide.notice == nil else { throw CheckFailure(message: "Deleted source kept a stale recut guide") }
+@MainActor
+func checkMergeClips(in directory: URL) async throws {
+    let rate = 48_000.0
+    let samples = (0..<Int(4 * rate)).map { Float(sin(Double($0) / rate * 440 * 2 * .pi) * 0.2) }
+    let audio = SongAudio(sampleRate: rate, channels: [samples, samples])
+    let file = directory.appendingPathComponent("merge-source.wav")
+    _ = try AudioIO.render(audio, clips: [RenderClip(start: 0, end: 4, fadeIn: 0, fadeOut: 0, crossfade: 0)],
+                           to: file)
+    let model = SessionModel()
+    try await importFixtureSources([file], into: model)
+    guard let section = model.selectedSource?.segments.first, let track = model.session.tracks.first?.id else {
+        throw CheckFailure(message: "Merge fixture was missing its source or track")
+    }
+    let original = try putFixtureClip(model, segment: section, on: track, at: 0, sourceStart: 0)
+    model.editClip(original.id) { clip in
+        clip.end = 4
+        clip.fadeIn = 0.1
+        clip.fadeOut = 0.15
+    }
+    model.select(original.id, track: track)
+    model.seek(1.5)
+    model.splitAtPlayhead()
+    let clips = model.session.tracks[0].clips
+    try require(clips.count == 2, "Merge fixture did not split into two clips")
+    let left = clips[0], right = clips[1]
+    model.selectClips([left.id, right.id], primary: right.id)
+    try require(model.canMergeSelectedClipsDirectly, "Adjacent pieces of the same source could not be merged")
+
+    model.editClip(right.id) { $0.position += 0.25 }
+    try require(model.canMergeSelectedClips && !model.canMergeSelectedClipsDirectly,
+                "A gap did not route the merge through audio rendering")
+    model.mergeSelectedClipsAsAudio()
+    try require(model.busy == nil && model.session.tracks[0].clips.count == 2,
+                "An unsaved project started rendering a merge")
+    model.undo()
+    model.selectClips([left.id, right.id], primary: right.id)
+    let before = directory.appendingPathComponent("unmerged.wav")
+    _ = try AudioIO.mix(model.mixInputs(), to: before)
+    model.mergeSelectedClips()
+    guard let merged = model.selectedClip else { throw CheckFailure(message: "Merged clip was not selected") }
+    try require(model.session.tracks[0].clips.count == 1 && merged.id == left.id && model.selectedClipIDs == [left.id]
+                && merged.start == left.start && merged.end == right.end && merged.position == left.position
+                && merged.fadeIn == left.fadeIn && merged.fadeOut == right.fadeOut,
+                "Merge changed the outer position, source bounds, selection or fades")
+    let after = directory.appendingPathComponent("merged.wav")
+    _ = try AudioIO.mix(model.mixInputs(), to: after)
+    let oldSamples = try checkWAV(before, duration: 4)
+    let newSamples = try checkWAV(after, duration: 4)
+    try require(oldSamples.channels == newSamples.channels, "Merge changed the rendered samples")
+    model.undo()
+    try require(model.session.tracks[0].clips == clips, "Undo did not restore both clips")
+    model.redo()
+    try require(model.session.tracks[0].clips == [merged], "Redo did not restore the merged clip")
+    try await checkRenderedMerge(model.session, clips: clips, in: directory)
+    try await checkMergeWithUnrelatedClips(model.session, clips: clips, in: directory)
+    print("Merge: direct joins, saved WAV fallback, gaps, multitrack routing, reopen, undo and redo verified")
+}
+
+@MainActor
+private func checkRenderedMerge(_ original: MusicSession, clips: [TimelineClip], in directory: URL) async throws {
+    for acrossTracks in [false, true] {
+        let name = acrossTracks ? "跨音軌合併" : "保留空白合併"
+        var project = original
+        var first = clips[0]
+        first.position = 0.5
+        first.gainDB = 18
+        var second = clips[1]
+        second.position = acrossTracks ? 1.25 : 2.25
+        second.rate = 1.25
+        second.preservePitch = false
+        second.pan = 0.4
+        project.tracks[0].clips = [first]
+        project.tracks[0].volume = 0.75
+        if acrossTracks {
+            project.tracks.append(TrackLane(name: "第二軌", volume: 0.6, clips: [second]))
+        } else {
+            project.tracks[0].clips.append(second)
+        }
+        let saved = try SessionPackage.create(project, chosenDocument: directory.appendingPathComponent(name + ".beatblocks"),
+                                               mediaStorage: .referenceOriginal)
+        let model = SessionModel()
+        model.openSession(saved.document)
+        try await settled(model)
+        model.selectClips([first.id, second.id], primary: second.id)
+        try require(model.canMergeSelectedClips && !model.canMergeSelectedClipsDirectly,
+                    "A rendered merge was unavailable for edited clips")
+        // Deliberately dirty the document so the merge has to save the current edit first.
+        model.editClip(second.id) { $0.gainDB = -3 }
+        let previous = directory.appendingPathComponent(name + "-before.wav")
+        _ = try AudioIO.mix(model.mixInputs(), to: previous, floatingPointOutput: true, preserveHeadroom: true)
+        model.saveAndMergeSelectedClipsAsAudio()
+        try await settled(model)
+        guard let merged = model.selectedClip, let source = model.media(merged.source) else {
+            throw CheckFailure(message: "Rendered merge did not select the new source clip")
+        }
+        let waveURL = URL(fileURLWithPath: source.path)
+        let conformed = saved.document.deletingLastPathComponent().appendingPathComponent("Conformed Files")
+        let preMergeSaved = try SessionPackage.read(at: saved.document)
+        try require(preMergeSaved.tracks.flatMap(\.clips).contains { $0.id == second.id && $0.gainDB == -3 },
+                    "Pre-merge save did not retain the original edited clips")
+        try require(model.session.tracks.flatMap(\.clips) == [merged] && merged.position == first.position
+                    && waveURL.path.hasPrefix(conformed.path + "/") && waveURL.pathExtension == "wav"
+                    && FileManager.default.fileExists(atPath: waveURL.path),
+                    "Rendered merge did not replace the selection with a WAV in Conformed Files")
+        let after = directory.appendingPathComponent(name + "-after.wav")
+        _ = try AudioIO.mix(model.mixInputs(), to: after, floatingPointOutput: true, preserveHeadroom: true)
+        let beforeAudio = try AudioIO.load(previous)
+        let afterAudio = try AudioIO.load(after)
+        try require(beforeAudio.channels[0].contains { abs($0) > 1 }, "Merge fixture lacked float headroom")
+        try require(beforeAudio.duration == afterAudio.duration, "Rendered merge changed the timeline duration")
+        let error = zip(beforeAudio.channels, afterAudio.channels).map { old, new in
+            zip(old, new).map { abs($0 - $1) }.max() ?? 0
+        }.max() ?? 0
+        try require(error < 0.000_01, "Rendered merge changed the mix (maximum sample error \(error))")
+        model.undo()
+        try require(Set(model.session.tracks.flatMap(\.clips).map(\.id)) == [first.id, second.id],
+                    "Rendered merge undo did not restore both originals")
+        model.redo()
+        try require(model.selectedClip == merged && model.media(merged.source)?.path == source.path,
+                    "Rendered merge redo lost its audio")
+        model.save()
+        let reopened = SessionModel()
+        reopened.openSession(saved.document)
+        try await settled(reopened)
+        try require(reopened.session.tracks.flatMap(\.clips) == [merged]
+                    && reopened.media(merged.source)?.path == source.path
+                    && reopened.media(merged.source)?.preservesMixHeadroom == true,
+                    "Saved rendered merge failed to reopen from its project")
+    }
+}
+
+@MainActor
+private func checkMergeWithUnrelatedClips(_ original: MusicSession, clips: [TimelineClip], in directory: URL) async throws {
+    var project = original
+    var first = clips[0]
+    first.position = 0.5
+    var second = clips[1]
+    second.position = 3
+    var gap = first
+    gap.id = UUID()
+    gap.position = 2.25
+    gap.end = gap.start + 0.5
+    var outside = first
+    outside.id = UUID()
+    outside.position = 5.25
+    outside.crossfadeFrom = second.id
+    outside.crossfadeWidth = 0.2
+    outside.crossfadeBend = 0.7
+    outside.manualCrossfade = true
+    project.tracks[0].clips = [first, gap, second, outside]
+    let saved = try SessionPackage.create(project, chosenDocument: directory.appendingPathComponent("只合併所選.beatblocks"),
+                                          mediaStorage: .referenceOriginal)
+    let model = SessionModel()
+    model.openSession(saved.document)
+    try await settled(model)
+    model.selectClips([first.id, second.id], primary: second.id)
+    model.saveAndMergeSelectedClipsAsAudio()
+    try await settled(model)
+
+    guard let merged = model.selectedClip, let source = model.media(merged.source) else {
+        throw CheckFailure(message: "Render did not replace the nonadjacent selection")
+    }
+    try require(model.session.tracks.last?.clips == [merged] && merged.position == first.position,
+                "Merge did not keep its position on a new lane beside an unselected clip")
+    outside.crossfadeFrom = nil
+    outside.crossfadeWidth = nil
+    outside.crossfadeBend = nil
+    outside.manualCrossfade = nil
+    try require(model.session.tracks[0].clips == [gap, outside],
+                "Merge moved an unselected clip or retained an obsolete crossfade")
+    let rendered = try AudioIO.load(URL(fileURLWithPath: source.path))
+    let silentStart = Int((gap.position - first.position) * rendered.sampleRate)
+    let silentEnd = silentStart + Int(gap.duration * rendered.sampleRate)
+    try require(rendered.channels.allSatisfy { channel in channel[silentStart..<silentEnd].allSatisfy { $0 == 0 } },
+                "The merged WAV included unselected audio from its gap")
 }
 
 private func checkFirstUseGuide() throws {
     let all = Set(FirstUseTip.allCases)
     let ready = FirstUseGuideContext(visible: all, ready: true)
     let busy = FirstUseGuideContext(visible: all, ready: false)
-    let noInspector = FirstUseGuideContext(visible: [.importSong, .calibrateFirstBeat], ready: true)
+    let noInspector = FirstUseGuideContext(visible: [.importSong], ready: true)
     var guide = FirstUseGuideState()
     var storage = "futureTip"
 
@@ -3335,25 +3489,25 @@ private func checkFirstUseGuide() throws {
                 "A first-use tip appeared while the editor was busy")
     try require(guide.advance(in: ready, seen: []) == .importSong, "Import tip did not appear after loading")
     storage = FirstUseGuideState.record(.importSong, in: storage)
-    try require(guide.request(.calibrateFirstBeat, in: ready, seen: [.importSong]) == nil,
+    try require(guide.request(.continuousEffects, in: ready, seen: [.importSong]) == nil,
                 "A second first-use tip replaced the visible tip")
-    try require(guide.request(.calibrateFirstBeat, in: ready, seen: [.importSong]) == nil,
+    try require(guide.request(.continuousEffects, in: ready, seen: [.importSong]) == nil,
                 "A repeated trigger changed the visible tip")
     guide.dismiss(.stem)
     try require(guide.active == .importSong, "A stale close dismissed the wrong tip")
     guide.dismiss(.importSong)
-    try require(guide.advance(in: ready, seen: [.importSong]) == .calibrateFirstBeat,
-                "Queued calibration tip did not appear")
-    storage = FirstUseGuideState.record(.calibrateFirstBeat, in: storage)
-    guide.dismiss(.calibrateFirstBeat)
-    try require(guide.advance(in: ready, seen: [.importSong, .calibrateFirstBeat]) == nil,
+    try require(guide.advance(in: ready, seen: [.importSong]) == .continuousEffects,
+                "Queued effects tip did not appear")
+    storage = FirstUseGuideState.record(.continuousEffects, in: storage)
+    guide.dismiss(.continuousEffects)
+    try require(guide.advance(in: ready, seen: [.importSong, .continuousEffects]) == nil,
                 "Repeated trigger left a duplicate tip queued")
 
     try require(guide.request(.eightCounts, in: busy, seen: []) == nil && guide.isTrackingEightCounts,
                 "Busy editor did not retain the eight-count tip request")
     try require(guide.advance(in: noInspector, seen: []) == nil && !guide.isTrackingEightCounts,
                 "An inspector tip stayed queued after its target disappeared")
-    for tip in [FirstUseTip.eightCounts, .stem, .continuousEffects, .outEffects] {
+    for tip in [FirstUseTip.eightCounts, .stem, .outEffects] {
         let seen = FirstUseGuideState.readSeen(storage)
         try require(!seen.contains(tip) && guide.request(tip, in: ready, seen: seen) == tip,
                     "An unseen inspector tip did not appear")
@@ -3369,6 +3523,128 @@ private func checkFirstUseGuide() throws {
         try require(reopened.request(tip, in: ready, seen: restoredSeen) == nil,
                     "A seen tip appeared again after reopening")
     }
+}
+
+func checkTargetLengthPlan() throws {
+    // 120 BPM: every eight-count lasts four seconds. Long sections come in four-count phrases, as analyzed.
+    let layout: [(String, Int)] = [("前奏", 4), ("主歌", 8), ("副歌", 8), ("主歌", 8), ("副歌", 8),
+                                   ("橋段", 4), ("副歌", 8), ("尾段", 4)]
+    var sections: [TargetLengthSection] = []
+    var cursor = 0.0
+    for (title, counts) in layout {
+        for _ in 0..<(counts / 4) {
+            sections.append(TargetLengthSection(title: title, start: cursor, end: cursor + 16))
+            cursor += 16
+        }
+    }
+    let bounds = stride(from: 0.0, to: cursor, by: 4).map { (start: $0, end: $0 + 4) }
+    let units = TargetLengthEditor.units(bounds: bounds, sections: sections)
+    try require(units.count == 52 && units[12].title == "副歌" && units[12].occurrence == 0
+                && units[28].occurrence == 1 && units[40].isFinalOccurrence && !units[28].isFinalOccurrence,
+                "Target-length units did not merge phrases into sections before counting repeats")
+    try require(units[20].boundaryCost == 0 && units[24].boundaryCost == 1 && units[25].boundaryCost == 2,
+                "Target-length joins did not rank section, phrase and mid-phrase boundaries")
+
+    guard let nearest = TargetLengthEditor.plan(units: units, target: 150, fit: .nearest),
+          let capped = TargetLengthEditor.plan(units: units, target: 150, fit: .atMost),
+          let repeatCut = TargetLengthEditor.plan(units: units, target: 144, fit: .nearest),
+          let tiny = TargetLengthEditor.plan(units: units, target: 3, fit: .nearest),
+          let longer = TargetLengthEditor.plan(units: units, target: 400, fit: .nearest) else {
+        throw CheckFailure(message: "Target-length plan was unavailable for a labelled song")
+    }
+    try require(abs(nearest.duration - 150) <= 2.000_1 && capped.duration <= 150 && capped.duration > 146,
+                "Target-length plan missed the requested total by more than half an eight-count")
+    for plan in [nearest, capped, repeatCut, tiny] {
+        try require(plan.kept.first == true && plan.kept.last == true, "Target-length plan dropped the intro or ending")
+        try require(plan.runs.allSatisfy { run in
+            [run.start, run.end].allSatisfy { edge in
+                abs(edge / 4 - (edge / 4).rounded()) < 0.000_001
+            }
+        }, "Target-length plan placed a join off the eight-count grid")
+    }
+    let removed = units.indices.filter { !repeatCut.kept[$0] }
+    try require(repeatCut.duration == 144 && removed == Array(20..<36) && repeatCut.joinCount == 1,
+                "Target-length plan did not remove the second verse and middle chorus in one cut: \(removed)")
+    try require(units.indices.filter { units[$0].title == "副歌" && units[$0].occurrence == 0 }
+        .allSatisfy { nearest.kept[$0] && capped.kept[$0] && repeatCut.kept[$0] },
+                "Target-length plan cut into the first chorus")
+    try require(TargetLengthEditor.plan(units: units, target: 3, fit: .atMost) == nil
+                && TargetLengthEditor.plan(units: units, target: 8, fit: .atMost)?.duration == 8,
+                "Capped mode allowed a result longer than the target or rejected the exact minimum")
+    try require(tiny.duration == 8 && tiny.removedCount == 50 && !longer.removesAudio,
+                "Target-length plan did not clamp to the intro and ending, or shortened a song already short enough")
+    try require(TargetLengthEditor.parseDuration("2:30") == 150 && TargetLengthEditor.parseDuration("150") == 150
+                && TargetLengthEditor.parseDuration("1：05.5") == 65.5 && TargetLengthEditor.parseDuration("2:75") == nil
+                && TargetLengthEditor.parseDuration("") == nil && TargetLengthEditor.parseDuration("-3") == nil,
+                "Target-length input did not read minutes and seconds")
+    print("Target length: repeat-first removal, phrase joins, intro/ending kept, totals and input verified")
+}
+
+@MainActor
+func checkTargetLengthEdit(in directory: URL) async throws {
+    try checkTargetLengthPlan()
+    let audio = pulseTrack()
+    let file = directory.appendingPathComponent("target-length.wav")
+    _ = try AudioIO.render(audio, clips: [RenderClip(start: 0, end: audio.duration, fadeIn: 0, fadeOut: 0, crossfade: 0)],
+                           to: file)
+    let model = SessionModel()
+    model.importSources([file])
+    try await settled(model)
+    guard let source = model.session.sources.first,
+          let laneIndex = model.session.tracks.firstIndex(where: { !$0.clips.isEmpty }),
+          let first = model.session.tracks[laneIndex].clips.first else {
+        throw CheckFailure(message: "Target-length fixture was not placed on the timeline")
+    }
+    model.updateBeatGrid(source.id, bpm: 100, firstBeat: 0.21)
+    let lane = model.session.tracks[laneIndex]
+    let originalIDs = lane.clips.map(\.id)
+    model.select(lane.clips.last?.id, track: lane.id)
+    guard let preview = model.targetLengthPreview(for: lane.clips.last?.id ?? first.id, target: 30, fit: .nearest) else {
+        throw CheckFailure(message: "Target-length preview was unavailable for a whole song")
+    }
+    let eightCount = 8 * 0.6
+    try require(preview.clipCount == originalIDs.count && preview.plan.removesAudio
+                && abs(preview.duration - 30) <= eightCount / 2 + 0.000_1,
+                "Target-length preview did not cover the whole song or missed the target")
+
+    guard let minimum = model.targetLengthMinimumDuration(for: first.id) else {
+        throw CheckFailure(message: "Target-length minimum was unavailable")
+    }
+    let impossibleTarget = minimum / 2
+    try require(model.targetLengthPreview(for: first.id, target: impossibleTarget, fit: .atMost) == nil,
+                "Capped preview exceeded the shortest supported version")
+    model.applyTargetLength(impossibleTarget, fit: .atMost, to: first.id)
+    try require(model.error != nil && model.session.tracks[laneIndex].clips.map(\.id) == originalIDs,
+                "An impossible capped target edited the session")
+    model.error = nil
+
+    model.applyTargetLength(30, fit: .nearest, to: first.id)
+    let edited = model.session.tracks[laneIndex]
+    let parts = edited.clips
+    try require(parts.count == preview.plan.runs.count && parts.count >= 2
+                && Set(model.selectedClipIDs) == Set(parts.map(\.id)),
+                "Applying a target length did not replace the song with its kept runs")
+    try require(abs(parts[0].position - first.position) < 0.000_001 && parts[0].start == 0
+                && abs((parts.last?.end ?? 0) - source.duration) < 0.000_001,
+                "Target-length edit moved the song start or lost the ending")
+    for (left, right) in zip(parts, parts.dropFirst()) {
+        let joinBeats = (right.start - 0.21) / 0.6
+        try require(abs(left.finish - right.position) < 0.000_001 && right.crossfadeFrom == left.id
+                    && right.crossfadeWidth == 0.030 && abs(joinBeats / 8 - (joinBeats / 8).rounded()) < 0.000_001,
+                    "Target-length join was not an on-grid, touching crossfade")
+    }
+    let windows = model.crossfadeWindows(in: edited).filter(\.usesSourceHandles)
+    try require(windows.count == parts.count - 1, "Target-length joins did not use source-handle crossfades")
+    let output = directory.appendingPathComponent("target-length-mix.wav")
+    let mixed = try AudioIO.mix(model.mixInputs(), to: output)
+    let finish = parts.last?.finish ?? 0
+    try require(abs(finish - parts[0].position - preview.duration) < 0.000_001 && abs(mixed - finish) < 0.002,
+                "Target-length mix length differed from the preview")
+
+    model.undo()
+    try require(model.session.tracks[laneIndex].clips.map(\.id) == originalIDs,
+                "Undo did not restore the song before the target-length edit")
+    print("Target length: whole-song scope, grid joins, source-handle fades, mix length and undo verified")
 }
 
 @main
@@ -3404,6 +3680,9 @@ struct EngineSmoke {
         try checkTrackDJMixer(in: directory)
         print("Checking speed and pitch rendering")
         try checkPlaybackRate(in: directory)
+        try checkAuditionStretchedClipEOF(in: directory)
+        try await checkMergeClips(in: directory)
+        try await checkTargetLengthEdit(in: directory)
         print("Checking fixed crossfade rendering")
         try checkAnchoredFadeAudio(in: directory)
         try await checkFadeCurveEditing(in: directory)
@@ -3412,8 +3691,7 @@ struct EngineSmoke {
         try checkClipGainEnvelope(in: directory)
         try checkClipPanEnvelope(in: directory)
         try await checkTimelineMusicalGrid(in: directory)
-        print("Checking beat-grid onboarding")
-        try checkBeatGridGuide()
+        print("Checking first-use onboarding")
         try checkFirstUseGuide()
         try await checkPlaybackClock(in: directory)
         try checkClipOutBeatDivisions(in: directory)

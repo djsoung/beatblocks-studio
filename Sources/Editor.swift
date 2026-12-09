@@ -42,8 +42,10 @@ struct BeatBlocksApp: App {
         .commands {
             BeatBlocksAboutCommands()
             CommandGroup(after: .appInfo) {
-                Button(AppText.label("檢查更新…")) {
-                    NotificationCenter.default.post(name: .beatBlocksCheckForUpdates, object: nil)
+                if !BuildEdition.isMacAppStore {
+                    Button(AppText.label("檢查更新…")) {
+                        NotificationCenter.default.post(name: .beatBlocksCheckForUpdates, object: nil)
+                    }
                 }
             }
             CommandGroup(after: .windowList) {
@@ -52,9 +54,11 @@ struct BeatBlocksApp: App {
                 }
             }
             CommandGroup(replacing: .help) {
-                Link(AppText.label("使用說明"),
-                     destination: Bundle.main.url(forResource: "使用說明", withExtension: "html")
-                     ?? URL(string: "https://djsoung.github.io/beatblocks-studio/")!)
+                if !BuildEdition.isMacAppStore {
+                    Link(AppText.label("使用說明"),
+                         destination: Bundle.main.url(forResource: "使用說明", withExtension: "html")
+                         ?? URL(string: "https://djsoung.github.io/beatblocks-studio/")!)
+                }
             }
             CommandGroup(replacing: .newItem) {
                 Button(AppText.label("新增 Session"), action: model.newSession)
@@ -184,8 +188,9 @@ private struct Editor: View {
     @AppStorage("beatblocks.djTrackPanelWidth") private var djTrackPanelWidth = 216.0
     @AppStorage("beatblocks.showClipGainLine") private var showClipGainLine = false
     @AppStorage("beatblocks.showClipPanLine") private var showClipPanLine = false
-    @State private var beats = 8
     @State private var selectedEightCounts: Set<Int> = []
+    @AppStorage("beatblocks.showLeftSidebar") private var showsLeftSidebar = true
+    @AppStorage("beatblocks.showRightSidebar") private var showsRightSidebar = true
     @State private var inspectorSectionsOpen = false
     @State private var mode: WorkspaceMode = .multitrack
     @State private var masteringScope: MasteringScope = .mainOut
@@ -213,8 +218,11 @@ private struct Editor: View {
     @State private var pendingTrackRename: UUID?
     @State private var newTrackName = ""
     @AppStorage("beatblocks.sameSongTimingAlert") private var timingAlertsEnabled = true
+    @AppStorage(BeatGridGuideState.enabledPreference) private var tutorialHintsEnabled = !BuildEdition.isMacAppStore
+    @AppStorage(BeatGridGuideState.resetPreference) private var tutorialHintsReset = 0
+    @AppStorage("beatblocks.sourceBeatGridControls") private var sourceGridVisible = true
+    @State private var tempoTap = 0
     @State private var seenTimingWarnings: Set<UUID> = []
-    @State private var beatGridGuide = BeatGridGuideState()
     @State private var firstUseGuide = FirstUseGuideState()
     @AppStorage(FirstUseGuideState.seenPreference) private var seenFirstUseTips = ""
     @AppStorage(InspectorSection.hiddenPreference) private var hiddenFirstUseSections = ""
@@ -273,20 +281,24 @@ private struct Editor: View {
 
     private var editorLayout: some View {
         VStack(spacing: 0) {
-            topBar
+            topBarActions
             Divider()
             HStack(spacing: 0) {
-                WorkspaceSidebar(model: model, dragSong: { source in
-                    dragBlock(id: source.id, title: source.label, kind: .song)
-                }, dragSegment: { segment in
-                    dragBlock(id: segment.id, title: segment.title, kind: .segment)
-                }, permitsTimelineRecut: mode != .source)
-                .frame(width: 256)
-                Divider()
+                if showsLeftSidebar {
+                    WorkspaceSidebar(model: model, dragSong: { source in
+                        dragBlock(id: source.id, title: source.label, kind: .song)
+                    }, dragSegment: { segment in
+                        dragBlock(id: segment.id, title: segment.title, kind: .segment)
+                    }, permitsTimelineRecut: mode != .source)
+                    .frame(width: 256)
+                    Divider()
+                }
                 if mode == .multitrack {
                     workstation
-                    Divider()
-                    inspector.frame(width: 245)
+                    if showsRightSidebar {
+                        Divider()
+                        inspector.frame(width: 245)
+                    }
                 } else if BuildEdition.isPro && mode == .arrangement {
                     ArrangementWorkspace(model: model, selection: $arrangementSelection,
                                          onPad: activateArrangementPad) { mode = .multitrack }
@@ -300,6 +312,12 @@ private struct Editor: View {
             }
             Divider()
             statusBar
+        }
+        .onChange(of: showsRightSidebar) { _, visible in
+            if !visible {
+                inspectorSectionsOpen = false
+                clipGridOpen = false
+            }
         }
     }
 
@@ -384,14 +402,8 @@ private struct Editor: View {
         let workspaceState = noticeState
         .onChange(of: mode, initial: true) { previous, current in
             model.seedsTimelineOnImport = current != .arrangement
-            if current == .multitrack {
-                beatGridGuide.returnedToMultitrack { model.media($0) != nil }
-            }
             guard previous != current else { return }
-            if current == .source, BuildEdition.isPro, model.selectedSource != nil {
-                firstUseGuide.dismiss(.importSong)
-                presentFirstUse(.calibrateFirstBeat)
-            }
+            if current == .source { firstUseGuide.dismiss(.importSong) }
             if model.timelinePlaying,
                (previous == .multitrack && current == .mixer) || (previous == .mixer && current == .multitrack) {
                 return
@@ -409,16 +421,15 @@ private struct Editor: View {
             sourceMasteringBypassed = false
         }
         .onChange(of: model.lastImportedAudioSourceID) { _, sourceID in
-            guard let sourceID else { return }
-            if BuildEdition.isPro { presentFirstUse(.importSong) }
-            else { beatGridGuide.didLoad(sourceID) }
+            if sourceID != nil { presentFirstUse(.importSong) }
         }
         .onChange(of: firstUseContext()) { _, context in
             advanceFirstUse(in: context)
         }
+        .onChange(of: tutorialHintsEnabled) { _, _ in firstUseGuide = FirstUseGuideState() }
+        .onChange(of: tutorialHintsReset) { _, _ in firstUseGuide = FirstUseGuideState() }
         .onChange(of: sourceDJControlsVisible) { _, _ in refreshSourceAudition() }
         .onChange(of: model.documentRevision) { _, _ in
-            beatGridGuide = BeatGridGuideState()
             firstUseGuide = FirstUseGuideState()
             manualMusicalBPM = nil
             if model.importedAuditionSessionName != nil {
@@ -445,6 +456,8 @@ private struct Editor: View {
                          onTimelineZoom: zoomCurrentWorkspace,
                          onToggleWorkspace: toggleWorkspaceMode,
                          onArrangementPad: BuildEdition.isPro && mode == .arrangement ? activateArrangementPad : nil,
+                         onTapTempo: mode == .source && sourceGridVisible && model.selectedSource != nil
+                             ? { tempoTap &+= 1 } : nil,
                          onOptionChange: refreshRazorGuide,
                          loopPlaybackShortcutEnabled: mode != .arrangement,
                          profile: mode == .mastering || mode == .arrangement || mode == .mixer ? .beatBlocks : shortcutProfile,
@@ -516,12 +529,11 @@ private struct Editor: View {
     }
 
     private func firstUseContext(checkEightCounts: Bool = false) -> FirstUseGuideContext {
-        guard BuildEdition.isPro, !model.session.sources.isEmpty else {
+        guard tutorialHintsEnabled, BuildEdition.isPro, !model.session.sources.isEmpty else {
             return FirstUseGuideContext(visible: [], ready: false)
         }
-        var visible: Set<FirstUseTip> = [.importSong]
-        if mode == .source, model.selectedSource != nil { visible.insert(.calibrateFirstBeat) }
-        if mode == .multitrack {
+        var visible: Set<FirstUseTip> = mode == .source ? [] : [.importSong]
+        if mode == .multitrack, showsRightSidebar {
             if model.selectedClipIDs.count == 1, model.selectedClip != nil {
                 if InspectorSection.stems.isVisible(in: hiddenFirstUseSections) { visible.insert(.stem) }
                 if InspectorSection.continuousEffects.isVisible(in: hiddenFirstUseSections) { visible.insert(.continuousEffects) }
@@ -538,7 +550,7 @@ private struct Editor: View {
     }
 
     private func presentFirstUse(_ tip: FirstUseTip) {
-        guard BuildEdition.isPro else { return }
+        guard tutorialHintsEnabled, BuildEdition.isPro else { return }
         let seen = FirstUseGuideState.readSeen(seenFirstUseTips)
         guard !seen.contains(tip) else { return }
         let context = firstUseContext(checkEightCounts: tip == .eightCounts)
@@ -556,30 +568,17 @@ private struct Editor: View {
     }
 
     private func firstUsePresentation(for tip: FirstUseTip) -> FirstUseGuidePresentation? {
-        guard BuildEdition.isPro, firstUseGuide.active == tip else { return nil }
+        guard tutorialHintsEnabled, BuildEdition.isPro, firstUseGuide.active == tip else { return nil }
         return FirstUseGuidePresentation(tip: tip) {
             firstUseGuide.dismiss(tip)
             advanceFirstUse(in: firstUseContext())
         }
     }
 
-    private var topBar: some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            topBarActions
-            if firstUseGuide.active == nil, let guide = beatGridGuide.notice, model.busy == nil {
-                BeatGridGuideBanner(notice: guide, close: { beatGridGuide.dismiss() })
-                    .frame(maxWidth: 565)
-                    .padding(.trailing, 152)
-                    .padding(.leading, 18)
-                    .padding(.bottom, 8)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .background(panelColor)
-    }
-
     private var topBarActions: some View {
         HStack(spacing: 13) {
+            sidebarToggle($showsLeftSidebar, symbol: "sidebar.left",
+                          show: "顯示左側欄", hide: "隱藏左側欄")
             Group {
                 if let productIcon {
                     Image(nsImage: productIcon)
@@ -620,13 +619,17 @@ private struct Editor: View {
             .frame(width: BuildEdition.isPro ? 370 : 250)
             .accessibilityLabel("工作區")
             Spacer(minLength: 8)
-            if let guide = firstUsePresentation(for: .importSong) {
+            if mode != .source, let guide = firstUsePresentation(for: .importSong) {
                 FirstUseGuideCard(presentation: guide, pointer: .none)
                     .fixedSize(horizontal: true, vertical: true)
             }
             Button("輸出", systemImage: "arrow.up.right", action: model.export)
                 .buttonStyle(EditorButton(primary: true))
                 .disabled(model.session.duration <= 0)
+            if mode == .multitrack {
+                sidebarToggle($showsRightSidebar, symbol: "sidebar.right",
+                              show: "顯示右側調整欄", hide: "隱藏右側調整欄")
+            }
             SettingsLink { Label("設定", systemImage: "gearshape") }
                 .labelStyle(.iconOnly)
                 .buttonStyle(EditorButton())
@@ -635,6 +638,22 @@ private struct Editor: View {
         .disabled(model.busy != nil)
         .padding(.horizontal, 18)
         .frame(height: 72)
+        .background(panelColor)
+    }
+
+    private func sidebarToggle(_ visible: Binding<Bool>, symbol: String,
+                               show: String, hide: String) -> some View {
+        let title = AppText.label(visible.wrappedValue ? hide : show)
+        return Button {
+            visible.wrappedValue.toggle()
+        } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(EditorButton(primary: visible.wrappedValue))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(symbol)
+        .help(title)
     }
 
     private var workstation: some View {
@@ -825,17 +844,11 @@ private struct Editor: View {
     }
 
     private var beatGridTools: some View {
-        HStack(spacing: 6) {
-            Button("拍格", systemImage: "metronome.fill", action: toggleMusicalTimeline)
-                .buttonStyle(EditorButton(primary: musicalTimeline))
-                .accessibilityLabel("拍格與自動化模式")
-                .accessibilityAddTraits(musicalTimeline ? .isSelected : [])
-                .help(AppText.label(BeatGridGuideState.hoverHelp))
-            Button("設定拍格起點", systemImage: "scope", action: model.setSelectedClipBeatGridOrigin)
-                .buttonStyle(EditorButton())
-                .disabled(model.selectedClip == nil || model.busy != nil)
-                .help("以目前播放指針的位置，設定所選方塊的拍格第一拍。")
-        }
+        Button("拍格", systemImage: "metronome.fill", action: toggleMusicalTimeline)
+            .buttonStyle(EditorButton(primary: musicalTimeline))
+            .accessibilityLabel("拍格與自動化模式")
+            .accessibilityAddTraits(musicalTimeline ? .isSelected : [])
+            .help(tutorialHintsEnabled ? AppText.label(BeatGridGuideState.hoverHelp) : "")
     }
 
     private func toggleGainLineEditing() {
@@ -920,6 +933,10 @@ private struct Editor: View {
                     .font(.system(size: 11)).foregroundStyle(textSoft)
                     .help("以方塊的播放 BPM 和歌曲第一拍畫拍格")
             }
+            Button("設定拍格起點", systemImage: "scope", action: model.setSelectedClipBeatGridOrigin)
+                .buttonStyle(EditorButton())
+                .disabled(model.selectedClip == nil || model.busy != nil)
+                .help("以目前播放指針的位置，設定所選方塊的拍格第一拍。")
             Spacer(minLength: 4)
             Picker("吸附單位", selection: $musicalSnapDivision) {
                 ForEach(MusicalSnapDivision.allCases, id: \.self) { division in
@@ -956,9 +973,7 @@ private struct Editor: View {
                                 guard BuildEdition.isPro else { return }
                                 setMasteringScope(.singleSong)
                                 mode = .mastering
-                            }, onBeatGridApplied: { sourceID in
-                                beatGridGuide.didApplyGrid(to: sourceID)
-                            }, firstUseCalibrationGuide: firstUsePresentation(for: .calibrateFirstBeat))
+                            }, tempoTap: tempoTap)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             PlaybackMixLevels(meters: model.playbackMeters)
@@ -2455,6 +2470,21 @@ private struct Editor: View {
         }
     }
 
+    private func requestMergeSelectedClips() {
+        guard model.canMergeSelectedClips else { return }
+        if model.canMergeSelectedClipsDirectly {
+            model.mergeSelectedClips()
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = AppText.label("另存音檔並合併方塊？")
+        alert.informativeText = AppText.label("會先儲存編輯檔，再把所選方塊另存成 WAV，放在 Conformed Files。與其他方塊的交錯淡化需重設。")
+        alert.addButton(withTitle: AppText.label("儲存並合併"))
+        alert.addButton(withTitle: AppText.label("取消"))
+        if alert.runModal() == .alertFirstButtonReturn { model.saveAndMergeSelectedClipsAsAudio() }
+    }
+
     @ViewBuilder
     private func clipContextMenu(_ clip: TimelineClip, in track: TrackLane) -> some View {
         let partOfSelection = model.selectedClipIDs.contains(clip.id)
@@ -2463,6 +2493,8 @@ private struct Editor: View {
         let muted = !targets.isEmpty && model.session.tracks.lazy.flatMap(\.clips)
             .filter { targets.contains($0.id) }.allSatisfy(\.muted)
         if pair {
+            Button("合併方塊", systemImage: "arrow.triangle.merge", action: requestMergeSelectedClips)
+                .disabled(!model.canMergeSelectedClips)
             Button("交錯淡出淡入…") {
                 pairFadeOpen = true
             }
@@ -2488,6 +2520,11 @@ private struct Editor: View {
             splitAtPlayhead()
         }
         .disabled(model.busy != nil || model.playhead <= clip.position || model.playhead >= clip.finish)
+        Menu("裁至播放頭") {
+            Button("將開頭裁到播放頭") { trimToPlayhead(clip, leading: true) }
+            Button("將結尾裁到播放頭") { trimToPlayhead(clip, leading: false) }
+        }
+        .disabled(model.busy != nil || !canEditAtPlayhead(clip))
         Button("重新分析段落", systemImage: "arrow.clockwise") {
             guard let source = model.media(clip.source), let bpm = source.bpm else { return }
             model.reanalyzeSource(source.id, bpm: bpm, firstBeat: source.firstBeat)
@@ -2779,17 +2816,14 @@ private struct Editor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    if model.selectedClipIDs.count > 1 {
-                        groupControls
-                    }
                     if let track = model.selectedTrack {
                         InspectorDisclosure(.track) { trackControls(track) }
                     }
                     if model.selectedClipIDs.count == 1, let clip = model.selectedClip {
                         clipControls(clip)
                     } else if model.selectedClipIDs.count > 1 {
-                        eightCountPicker()
-                    } else if model.selectedClipIDs.isEmpty {
+                        groupControls
+                    } else if tutorialHintsEnabled {
                         Text("可從空白處拖曳框選多個方塊。")
                             .font(.system(size: 12)).foregroundStyle(textSoft)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2810,8 +2844,37 @@ private struct Editor: View {
 
     private var groupControls: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("已選取 \(model.selectedClipIDs.count) 個方塊")
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
+            InspectorDisclosure(.clip) {
+                Text("已選取 \(model.selectedClipIDs.count) 個方塊")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
+                if model.selectedClipIDs.count == 2 {
+                    Button("合併方塊", systemImage: "arrow.triangle.merge", action: requestMergeSelectedClips)
+                        .buttonStyle(EditorButton())
+                        .disabled(!model.canMergeSelectedClips)
+                }
+            }
+            InspectorDisclosure(.playback) {
+                Toggle("鎖定音高（Key）", isOn: $groupPitchLock).toggleStyle(.checkbox)
+                HStack(spacing: 5) {
+                    groupNumber("速度", value: $groupRatePercent, unit: "%")
+                    Spacer(minLength: 2)
+                    Button("套用速度") {
+                        model.setSelectedPlayback(rate: groupRatePercent / 100, preservePitch: groupPitchLock)
+                    }
+                    .disabled(!(50...200).contains(groupRatePercent))
+                }
+                Button("重置速度", systemImage: "arrow.counterclockwise") {
+                    groupRatePercent = 100
+                    if model.selectedClips.contains(where: { $0.rate != 1 }) { model.setSelectedPlayback(rate: 1) }
+                }
+                .disabled(groupRatePercent == 100 && model.selectedClips.allSatisfy { $0.rate == 1 })
+                .help("回到原速 100%，保留音高鎖定設定")
+            }
+            eightCountPicker()
+            InspectorDisclosure(.fades) {
+                groupFade("淡入", value: $groupFadeInMS) { model.setSelectedFades(fadeIn: $0 / 1000) }
+                groupFade("淡出", value: $groupFadeOutMS) { model.setSelectedFades(fadeOut: $0 / 1000) }
+            }
             if let overlap = model.crossfadeSelectionWindow {
                 InspectorDisclosure(.crossfade) {
                     HStack(spacing: 5) {
@@ -2843,27 +2906,6 @@ private struct Editor: View {
             }
             if Set(model.selectedClips.map(\.source)).count > 1 {
                 InspectorDisclosure(.tempoSync) { tempoSyncControls }
-            }
-            InspectorDisclosure(.fades) {
-                groupFade("淡入", value: $groupFadeInMS) { model.setSelectedFades(fadeIn: $0 / 1000) }
-                groupFade("淡出", value: $groupFadeOutMS) { model.setSelectedFades(fadeOut: $0 / 1000) }
-            }
-            InspectorDisclosure(.playback) {
-                Toggle("鎖定音高（Key）", isOn: $groupPitchLock).toggleStyle(.checkbox)
-                HStack(spacing: 5) {
-                    groupNumber("速度", value: $groupRatePercent, unit: "%")
-                    Spacer(minLength: 2)
-                    Button("套用速度") {
-                        model.setSelectedPlayback(rate: groupRatePercent / 100, preservePitch: groupPitchLock)
-                    }
-                    .disabled(!(50...200).contains(groupRatePercent))
-                }
-                Button("重置速度", systemImage: "arrow.counterclockwise") {
-                    groupRatePercent = 100
-                    if model.selectedClips.contains(where: { $0.rate != 1 }) { model.setSelectedPlayback(rate: 1) }
-                }
-                .disabled(groupRatePercent == 100 && model.selectedClips.allSatisfy { $0.rate == 1 })
-                .help("回到原速 100%，保留音高鎖定設定")
             }
             Button("移除所選方塊", systemImage: "trash", role: .destructive, action: model.removeClip)
                 .buttonStyle(EditorButton())
@@ -3128,6 +3170,9 @@ private struct Editor: View {
                         }
                 }
             }
+            if model.media(clip.source)?.bpm != nil {
+                eightCountPicker(clip)
+            }
             if BuildEdition.isPro {
                 guidedInspectorDisclosure(.stems, tip: .stem) { stemControls(clip) }
                 guidedInspectorDisclosure(.continuousEffects, tip: .continuousEffects) {
@@ -3152,34 +3197,6 @@ private struct Editor: View {
                 }
                 .foregroundStyle(textSoft)
             }
-            if model.media(clip.source)?.bpm != nil {
-                eightCountPicker(clip)
-            }
-            InspectorDisclosure(.beatEditing) {
-                if model.media(clip.source)?.bpm != nil {
-                    Picker("拍數", selection: $beats) {
-                        Text("4 拍").tag(4)
-                        Text("1 個八拍").tag(8)
-                        Text("2 個八拍").tag(16)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    HStack {
-                        Button("保留前段") { model.trimSelection(toBeats: beats) }
-                            .help("從段落開頭保留選取的拍數")
-                        Button("按拍數切開") { model.splitSelection(afterBeats: beats) }
-                    }
-                }
-                HStack(spacing: 5) {
-                    Button("在播放頭切開", systemImage: "scissors", action: splitAtPlayhead)
-                    Menu("裁至播放頭") {
-                        Button("將開頭裁到播放頭") { trimToPlayhead(clip, leading: true) }
-                        Button("將結尾裁到播放頭") { trimToPlayhead(clip, leading: false) }
-                    }
-                    .fixedSize()
-                }
-                .disabled(!canEditAtPlayhead(clip))
-            }
             InspectorDisclosure(.fades) {
                 parameterSlider("淡入", value: clip.fadeIn, range: 0...fadeSliderLimit(clip.fadeIn, clip: clip),
                                 unit: "ms", multiplier: 1000) { value in
@@ -3201,6 +3218,7 @@ private struct Editor: View {
                     }
                 }
             }
+            InspectorDisclosure(.targetLength) { TargetLengthPanel(model: model, clip: clip) }
             Button("移除方塊", systemImage: "trash", role: .destructive, action: model.removeClip)
                 .buttonStyle(EditorButton())
         }
@@ -3455,8 +3473,8 @@ enum InspectorSection: String, CaseIterable {
     static let hiddenPreference = "beatblocks.hiddenInspectorSections"
     static var available: [Self] { allCases.filter(\.isAvailable) }
 
-    case track, clip, playback, stems, continuousEffects, outEffects, clipTime, eightCounts, beatEditing
-    case fades, crossfade, tempoSync, timingWarnings
+    case track, clip, playback, eightCounts, stems, continuousEffects, outEffects, clipTime
+    case fades, crossfade, tempoSync, targetLength, timingWarnings
 
     private var isAvailable: Bool {
         BuildEdition.isPro || (self != .stems && self != .continuousEffects && self != .outEffects)
@@ -3471,15 +3489,15 @@ enum InspectorSection: String, CaseIterable {
         case .track: "音軌"
         case .clip: "段落"
         case .playback: "速度與拍格"
+        case .eightCounts: "八拍選段"
         case .stems: "Stem"
         case .continuousEffects: "持續效果"
         case .outEffects: "片尾效果"
         case .clipTime: "片段時間"
-        case .eightCounts: "八拍選段"
-        case .beatEditing: "拍數與裁切"
         case .fades: "淡入淡出"
         case .crossfade: "交錯淡出淡入"
         case .tempoSync: "同步 BPM"
+        case .targetLength: "預計剪短長度"
         case .timingWarnings: "跑拍提醒"
         }
     }
@@ -3494,7 +3512,7 @@ private struct InspectorSectionMenuOptions: View {
         }
         Divider()
         Button(AppText.label("顯示全部右側區塊")) { hiddenSections = "" }
-            .disabled(hiddenSections.isEmpty)
+            .disabled(InspectorSection.available.allSatisfy { $0.isVisible(in: hiddenSections) })
     }
 
     private func visibility(of section: InspectorSection) -> Binding<Bool> {
@@ -3527,7 +3545,7 @@ private struct InspectorDisclosure<Content: View>: View {
         self.guideOnHover = guideOnHover
         self.onGuideInteraction = onGuideInteraction
         self.content = content()
-        _expanded = State(initialValue: section != .clipTime && section != .beatEditing)
+        _expanded = State(initialValue: section != .clipTime && section != .targetLength)
     }
 
     private var expansion: Binding<Bool> {

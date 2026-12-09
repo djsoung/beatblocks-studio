@@ -20,7 +20,10 @@ enum MP3Export {
             switch self {
             case .invalidSource: return "找不到可讀取的 WAV 混音檔。"
             case .invalidDestination: return "請選擇不同的檔名和 MP3 儲存位置。"
-            case .encoderUnavailable: return "找不到 MP3 編碼器。請重新解壓縮完整的 BeatBlocks Studio，或選用 WAV 匯出。"
+            case .encoderUnavailable:
+                return BuildEdition.isMacAppStore
+                    ? "找不到 MP3 編碼器。請從 App Store 重新安裝 BeatBlocks Studio Lite，或選用 WAV 匯出。"
+                    : "找不到 MP3 編碼器。請重新解壓縮完整的 BeatBlocks Studio，或選用 WAV 匯出。"
             case .encodingFailed(let details): return "MP3 編碼失敗。\(details)"
             case .invalidResult: return "編碼器輸出的檔案無法讀取，或格式未達 48 kHz 立體聲。"
             case .cannotSave(let details): return "無法儲存 MP3。\(details)"
@@ -90,6 +93,10 @@ enum MP3Export {
 
     private static func installedEncoders() -> [(encoder: Encoder, url: URL)] {
         let fileManager = FileManager.default
+        if BuildEdition.isMacAppStore {
+            let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/lame")
+            return isRegularFile(bundled) && fileManager.isExecutableFile(atPath: bundled.path) ? [(.lame, bundled)] : []
+        }
         let local = fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
         let folders = [local] + ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
