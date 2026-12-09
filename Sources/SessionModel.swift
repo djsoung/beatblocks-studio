@@ -235,7 +235,7 @@ struct TimelineClip: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-struct EightCountSlice: Identifiable, Sendable {
+struct EightCountSlice: Identifiable, Equatable, Sendable {
     let index: Int
     let start: Double
     let end: Double
@@ -247,7 +247,7 @@ enum ClipSelectionMode {
     case replace, extend, toggle
 }
 
-struct TimelineClipPlacement: Identifiable, Sendable {
+struct TimelineClipPlacement: Identifiable, Equatable, Sendable {
     let trackID: UUID
     let clip: TimelineClip
     var id: UUID { clip.id }
@@ -260,6 +260,12 @@ struct TimelineSnapGuide: Equatable, Sendable {
 
     let time: Double
     let target: Target
+}
+
+struct TimelineRazorCut: Equatable {
+    let time: Double
+    let sourceTime: Double
+    let snapped: Bool
 }
 
 struct BeatGridRecutTarget: Equatable, Sendable {
@@ -603,7 +609,13 @@ final class SessionModel: ObservableObject {
         return groups
     }
 
-    @Published private(set) var session = MusicSession()
+    @Published private(set) var session = MusicSession() {
+        didSet {
+            cachedMovePlan = nil
+            cachedTimelinePlacements = nil
+            cachedClipEdges = nil
+        }
+    }
     @Published var sourceID: UUID? {
         didSet {
             if sourceID != oldValue {
@@ -675,6 +687,9 @@ final class SessionModel: ObservableObject {
         let customDirectory: URL?
     }
     private var changeNumber: UInt64 = 0
+    private var cachedMovePlan: MovePreviewPlan?
+    private var cachedTimelinePlacements: [UUID: TimelineClipPlacement]?
+    private var cachedClipEdges: [(time: Double, clip: UUID)]?
     private var lastBackup: BackupStamp?
     private var backupWriteInProgress = false
     private var recoveryID = UUID()
@@ -689,7 +704,21 @@ final class SessionModel: ObservableObject {
         guard let clipID else { return nil }
         return session.tracks.lazy.flatMap(\.clips).first { $0.id == clipID }
     }
+    var timelineMusicalGrid: TimelineMusicalGrid? {
+        if let clip = selectedClip { return timelineMusicalGrid(for: clip) }
+        return session.tracks.lazy.flatMap(\.clips).compactMap { self.timelineMusicalGrid(for: $0) }.first
+            ?? TimelineMusicalGrid(bpm: 120, origin: 0)
+    }
+
+    private func timelineMusicalGrid(for clip: TimelineClip) -> TimelineMusicalGrid? {
+        guard let source = media(clip.source), let bpm = source.bpm, clip.rate > 0,
+              source.firstBeat >= 0, source.firstBeat < source.duration else { return nil }
+        let origin = clip.position + (source.firstBeat - clip.start) / clip.rate
+        return TimelineMusicalGrid(bpm: bpm * clip.rate, origin: origin)
+    }
+
     var selectedClips: [TimelineClip] { session.tracks.flatMap(\.clips).filter { selectedClipIDs.contains($0.id) } }
+    var isSourceWorkspacePreview: Bool { playerScope == .singleSong || sourceStemPreview != nil }
     var sourcePreviewElapsed: Double? {
         guard previewingSource, let player else { return nil }
         let elapsed = player.currentTime * sourceAuditionRate
@@ -1487,7 +1516,8 @@ final class SessionModel: ObservableObject {
     }
 
     func crossfadeWindows(in track: TrackLane) -> [CrossfadeWindow] {
-        crossfadeWindows(in: track, locations: timelinePlacements())
+        let hasFixedFade = track.clips.contains { $0.crossfadeFrom != nil && $0.crossfadeWidth != nil }
+        return crossfadeWindows(in: track, locations: hasFixedFade ? timelinePlacements() : [:])
     }
 
     private func crossfadeWindows(in track: TrackLane, locations: [UUID: TimelineClipPlacement]) -> [CrossfadeWindow] {
@@ -1561,10 +1591,12 @@ final class SessionModel: ObservableObject {
     }
 
     private func timelinePlacements(_ tracks: [TrackLane]? = nil) -> [UUID: TimelineClipPlacement] {
+        if tracks == nil, let cachedTimelinePlacements { return cachedTimelinePlacements }
         var locations: [UUID: TimelineClipPlacement] = [:]
         for track in tracks ?? session.tracks {
             for clip in track.clips { locations[clip.id] = TimelineClipPlacement(trackID: track.id, clip: clip) }
         }
+        if tracks == nil { cachedTimelinePlacements = locations }
         return locations
     }
 
@@ -1733,29 +1765,62 @@ final class SessionModel: ObservableObject {
         movePreviewWithSnap(id, to: track, at: seconds, snapTolerance: snapTolerance).placements
     }
 
+    func movePreviewOrigin(_ id: UUID) -> (trackID: UUID, clip: TimelineClip, firstBeatOffset: Double)? {
+        guard let plan = movePlan(for: id) else { return nil }
+        return (session.tracks[plan.originLane].id, plan.anchor, plan.firstBeatOffset)
+    }
+
     func movePreviewWithSnap(_ id: UUID, to track: UUID, at seconds: Double, snapTolerance: Double)
         -> (placements: [TimelineClipPlacement], guide: TimelineSnapGuide?) {
-        guard seconds.isFinite, let anchor = timelineClip(id),
-              let origin = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == id }) }),
-              let target = session.tracks.firstIndex(where: { $0.id == track }) else { return ([], nil) }
-        let ids = expandClipGroups(selectedClipIDs.contains(id) ? selectedClipIDs : [id])
-        let group = session.tracks.enumerated().flatMap { index, lane in
-            lane.clips.filter { ids.contains($0.id) }.map { (lane: index, clip: $0) }
-        }
-        guard let firstLane = group.first?.lane, let lastLane = group.last?.lane,
-              let earliest = group.map(\.clip.position).min(), let latest = group.map(\.clip.position).max() else { return ([], nil) }
-        let laneShift = min(session.tracks.count - 1 - lastLane, max(-firstLane, target - origin))
-        let anchorLane = session.tracks[origin + laneShift]
-        let snap = snapped(seconds, for: anchor, lane: anchorLane, excluding: ids, moving: group.map(\.clip),
-                           tolerance: snapTolerance)
-        let requestedShift = snap.position - anchor.position
-        let shift = min(3600 - latest, max(-earliest, requestedShift))
-        let placements = group.map { instance in
+        guard seconds.isFinite, let plan = movePlan(for: id), let target = plan.trackIndices[track],
+              let firstLane = plan.group.first?.lane, let lastLane = plan.group.last?.lane else { return ([], nil) }
+        let laneShift = min(session.tracks.count - 1 - lastLane, max(-firstLane, target - plan.originLane))
+        let anchorLane = session.tracks[plan.originLane + laneShift]
+        let snap = snapped(seconds, for: plan.anchor, lane: anchorLane, excluding: plan.ids,
+                           moving: plan.movingClips, tolerance: snapTolerance)
+        let requestedShift = snap.position - plan.anchor.position
+        let shift = min(3600 - plan.latest, max(-plan.earliest, requestedShift))
+        let placements = plan.group.map { instance in
             var clip = instance.clip
             clip.position += shift
             return TimelineClipPlacement(trackID: session.tracks[instance.lane + laneShift].id, clip: clip)
         }
         return (placements, shift == requestedShift ? snap.guide : nil)
+    }
+
+    private struct MovePreviewPlan {
+        let anchor: TimelineClip
+        let originLane: Int
+        let firstBeatOffset: Double
+        let selection: Set<UUID>
+        let ids: Set<UUID>
+        let group: [(lane: Int, clip: TimelineClip)]
+        let movingClips: [TimelineClip]
+        let trackIndices: [UUID: Int]
+        let earliest: Double
+        let latest: Double
+    }
+
+    private func movePlan(for id: UUID) -> MovePreviewPlan? {
+        let selection: Set<UUID> = selectedClipIDs.contains(id) ? selectedClipIDs : [id]
+        if let cachedMovePlan, cachedMovePlan.anchor.id == id, cachedMovePlan.selection == selection {
+            return cachedMovePlan
+        }
+        let ids = expandClipGroups(selection)
+        let group = session.tracks.enumerated().flatMap { index, lane in
+            lane.clips.filter { ids.contains($0.id) }.map { (lane: index, clip: $0) }
+        }
+        let clips = group.map(\.clip)
+        guard let anchor = group.first(where: { $0.clip.id == id }),
+              let earliest = clips.map(\.position).min(), let latest = clips.map(\.position).max() else { return nil }
+        let tracks = Dictionary(session.tracks.enumerated().map { ($0.element.id, $0.offset) },
+                                uniquingKeysWith: { first, _ in first })
+        let firstBeatOffset = firstBeatTime(in: anchor.clip).map { $0 - anchor.clip.position } ?? 0
+        let plan = MovePreviewPlan(anchor: anchor.clip, originLane: anchor.lane, firstBeatOffset: firstBeatOffset,
+                                   selection: selection, ids: ids, group: group, movingClips: clips,
+                                   trackIndices: tracks, earliest: earliest, latest: latest)
+        cachedMovePlan = plan
+        return plan
     }
 
     func dropPreview(_ id: UUID, isSource: Bool, track: UUID, at seconds: Double,
@@ -1881,6 +1946,8 @@ final class SessionModel: ObservableObject {
         let movingClips = moving.isEmpty ? [item] : moving
         let edgeOffsets = movingClips.flatMap { [$0.position - item.position, $0.finish - item.position] }
         let beatOffsets = movingClips.compactMap(firstBeatTime).map { $0 - item.position }
+        let earliestBeatOffset = beatOffsets.min()
+        let latestBeatOffset = beatOffsets.max()
         for marker in session.markers {
             for offset in edgeOffsets { consider(marker.time, offset: offset, kind: .marker) }
         }
@@ -1890,7 +1957,12 @@ final class SessionModel: ObservableObject {
                     consider(clip.position, offset: offset, kind: .edge)
                     consider(clip.finish, offset: offset, kind: .edge)
                 }
-                if !beatOffsets.isEmpty, let firstBeat = firstBeatTime(in: clip) {
+                // Any resolved first beat is inside this clip. Use the same subtraction order
+                // as consider() to rule out distant clips without moving the tolerance boundary.
+                if let earliestBeatOffset, let latestBeatOffset,
+                   !((clip.finish - earliestBeatOffset) - target < -threshold),
+                   !((clip.position - latestBeatOffset) - target > threshold),
+                   let firstBeat = firstBeatTime(in: clip) {
                     for offset in beatOffsets { consider(firstBeat, offset: offset, kind: .firstBeat) }
                 }
             }
@@ -2893,21 +2965,80 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    func snappedTrimTime(_ id: UUID, leading: Bool, sourceTime: Double, snapTolerance: Double = 0.080,
-                         musicalGrid: TimelineMusicalGrid? = nil, division: MusicalSnapDivision = .beat) -> Double? {
-        guard sourceTime.isFinite, let clip = timelineClip(id),
+    func trimPreview(_ id: UUID, leading: Bool, sourceTime: Double, snapTolerance: Double = 0.080,
+                     musicalGrid: TimelineMusicalGrid? = nil, division: MusicalSnapDivision = .beat,
+                     sourceBeatTolerance: Double? = nil)
+        -> (sourceTime: Double, guide: TimelineSnapGuide?)? {
+        guard sourceTime.isFinite, let clip = timelinePlacements()[id]?.clip, clip.rate.isFinite, clip.rate > 0,
               let bounds = trimBounds(for: clip, leading: leading, fixed: true) else { return nil }
-        if let musicalGrid {
-            return musicalGrid.sourceTime(sourceTime, clipStart: clip.start, clipPosition: clip.position,
-                                          rate: clip.rate, division: division, within: bounds)
-        }
         let clamped = min(bounds.upperBound, max(bounds.lowerBound, sourceTime))
-        guard beatSnap, let source = media(clip.source), let bpm = source.bpm,
-              bpm.isFinite, bpm > 0, source.firstBeat.isFinite else { return clamped }
+        guard beatSnap else { return (clamped, nil) }
+
+        let pointerTime = clip.position + (sourceTime - clip.start) / clip.rate
+        if let edge = nearestClipEdge(to: pointerTime, excluding: clip, within: bounds, tolerance: snapTolerance) {
+            let candidate = clip.start + (edge - clip.position) * clip.rate
+            return (min(bounds.upperBound, max(bounds.lowerBound, candidate)), TimelineSnapGuide(time: edge, target: .edge))
+        }
+
+        if let musicalGrid {
+            let time = musicalGrid.sourceTime(sourceTime, clipStart: clip.start, clipPosition: clip.position,
+                                              rate: clip.rate, division: division, within: bounds)
+            return (min(bounds.upperBound, max(bounds.lowerBound, time)), nil)
+        }
+        let beat = nearbySourceBeat(at: clamped, in: clip, within: bounds,
+                                    tolerance: sourceBeatTolerance ?? snapTolerance)
+        return (beat ?? clamped, nil)
+    }
+
+    private func nearestClipEdge(to time: Double, excluding clip: TimelineClip, within bounds: ClosedRange<Double>,
+                                 tolerance: Double) -> Double? {
+        guard time.isFinite, tolerance.isFinite, tolerance > 0 else { return nil }
+        let radius = min(0.45, tolerance)
+        let lower = max(time - radius, clip.position + (bounds.lowerBound - clip.start - 1e-9) / clip.rate)
+        let upper = min(time + radius, clip.position + (bounds.upperBound - clip.start + 1e-9) / clip.rate)
+        guard lower <= upper else { return nil }
+        let edges = timelineClipEdges()
+        var first = 0
+        var end = edges.count
+        while first < end {
+            let middle = first + (end - first) / 2
+            if edges[middle].time < lower { first = middle + 1 }
+            else { end = middle }
+        }
+        var nearest: Double?
+        var nearestDistance = Double.infinity
+        for edge in edges[first...] {
+            if edge.time > upper { break }
+            let distance = abs(edge.time - time)
+            guard edge.clip != clip.id, distance < nearestDistance else { continue }
+            nearest = edge.time
+            nearestDistance = distance
+        }
+        return nearest
+    }
+
+    private func timelineClipEdges() -> [(time: Double, clip: UUID)] {
+        if let cachedClipEdges { return cachedClipEdges }
+        var edges: [(time: Double, clip: UUID)] = []
+        for track in session.tracks {
+            for clip in track.clips {
+                if clip.position.isFinite { edges.append((clip.position, clip.id)) }
+                if clip.finish.isFinite { edges.append((clip.finish, clip.id)) }
+            }
+        }
+        edges.sort { $0.time < $1.time }
+        cachedClipEdges = edges
+        return edges
+    }
+
+    private func nearbySourceBeat(at time: Double, in clip: TimelineClip, within bounds: ClosedRange<Double>,
+                                  tolerance: Double) -> Double? {
+        guard tolerance.isFinite, tolerance > 0, let source = media(clip.source), let bpm = source.bpm,
+              bpm.isFinite, bpm > 0, source.firstBeat.isFinite else { return nil }
         let interval = 60 / bpm
-        let beat = source.firstBeat + ((clamped - source.firstBeat) / interval).rounded() * interval
+        let beat = source.firstBeat + ((time - source.firstBeat) / interval).rounded() * interval
         guard beat >= source.firstBeat, bounds.contains(beat),
-              abs(beat - clamped) / clip.rate <= min(0.080, snapTolerance) else { return clamped }
+              abs(beat - time) / clip.rate <= min(0.080, tolerance) else { return nil }
         return beat
     }
 
@@ -2964,18 +3095,80 @@ final class SessionModel: ObservableObject {
         split(clip, at: boundary, minimumSourceLength: 0.000_001, rightTitle: "段落")
     }
 
-    func keepEightCounts(_ indexes: Set<Int>) {
-        guard busy == nil, let clip = selectedClip, !indexes.isEmpty,
-              let laneIndex = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clip.id }) }),
-              let clipIndex = session.tracks[laneIndex].clips.firstIndex(where: { $0.id == clip.id }) else { return }
-        let slices = eightCountSlices(for: clip)
-        let fullSlices = slices.filter { !$0.isPartial }
-        guard indexes.count < slices.count, indexes.isSubset(of: Set(fullSlices.map(\.index))) else { return }
-        let lane = session.tracks[laneIndex]
+    var selectedEightCountSlices: [EightCountSlice] {
+        eightCountSelection()?.parts.flatMap { $0 } ?? []
+    }
 
+    private func eightCountSelection()
+        -> (laneIndex: Int, clipRange: ClosedRange<Int>, parts: [[EightCountSlice]], hasHiddenRemainder: Bool)? {
+        guard !selectedClipIDs.isEmpty, let trackID,
+              let laneIndex = session.tracks.firstIndex(where: { $0.id == trackID }) else { return nil }
+        let lane = session.tracks[laneIndex]
+        let indexes = lane.clips.indices.filter { selectedClipIDs.contains(lane.clips[$0].id) }
+        guard let first = indexes.first, let last = indexes.last,
+              indexes.count == selectedClipIDs.count, last - first + 1 == indexes.count else { return nil }
+        let clipRange = first...last
+        let clips = lane.clips[clipRange]
+        for (left, right) in zip(clips, clips.dropFirst()) {
+            guard left.source == right.source, abs(left.finish - right.position) <= 0.002 else { return nil }
+        }
+
+        var parts: [[EightCountSlice]] = []
+        var nextNumber = 1
+        var hasHiddenRemainder = false
+        for clip in clips {
+            let slices = eightCountSlices(for: clip)
+            guard !slices.isEmpty else { return nil }
+            // An already separated short clip can be kept as one item in a joint selection.
+            let standaloneRemainder = clips.count > 1 && slices.count == 1
+            let visible = slices.filter { !$0.isPartial || standaloneRemainder }
+            hasHiddenRemainder = hasHiddenRemainder || visible.count < slices.count
+            parts.append(visible.map { slice in
+                defer { nextNumber += 1 }
+                return EightCountSlice(index: nextNumber, start: slice.start, end: slice.end,
+                                       isPartial: slice.isPartial)
+            })
+        }
+        return (laneIndex, clipRange, parts, hasHiddenRemainder)
+    }
+
+    func keepEightCounts(_ indexes: Set<Int>) {
+        guard busy == nil, !indexes.isEmpty, let plan = eightCountSelection() else { return }
+        let visible = Set(plan.parts.flatMap { $0.map(\.index) })
+        guard indexes.isSubset(of: visible), indexes != visible || plan.hasHiddenRemainder else { return }
+        let lane = session.tracks[plan.laneIndex]
+        var replacements: [TimelineClip] = []
+        for (clipIndex, slices) in zip(plan.clipRange, plan.parts) {
+            let selected = slices.filter { indexes.contains($0.index) }
+            let position = replacements.last?.finish ?? lane.clips[plan.clipRange.lowerBound].position
+            replacements.append(contentsOf: eightCountReplacements(selected, in: lane, clipIndex: clipIndex,
+                                                                   position: position))
+        }
+        guard let first = replacements.first else { return }
+        let singleClip = plan.clipRange.lowerBound == plan.clipRange.upperBound
+        let selection = singleClip
+            ? (first.clipGroup == nil ? [first.id] : groupedClipIDs(containing: first.id).union(replacements.map(\.id)))
+            : Set(replacements.map(\.id))
+        change(label: "保留八拍區間") { project in
+            var track = project.tracks[plan.laneIndex]
+            track.clips.replaceSubrange(plan.clipRange, with: replacements)
+            if track.automatic && singleClip {
+                track.reflow(keepingPositions: crossfadePositionAnchors())
+            } else if !track.automatic {
+                track.clips.sort { $0.position < $1.position }
+            }
+            project.tracks[plan.laneIndex] = track
+            assignSelection(selection, primary: first.id, track: track.id)
+        }
+        status = "已保留 \(indexes.count) 個八拍"
+    }
+
+    private func eightCountReplacements(_ slices: [EightCountSlice], in lane: TrackLane,
+                                        clipIndex: Int, position: Double) -> [TimelineClip] {
+        let clip = lane.clips[clipIndex]
         var runs: [Range<Double>] = []
         var previousIndex: Int?
-        for slice in slices where indexes.contains(slice.index) {
+        for slice in slices {
             if previousIndex == slice.index - 1, let last = runs.last {
                 runs[runs.count - 1] = last.lowerBound..<slice.end
             } else {
@@ -2989,6 +3182,7 @@ final class SessionModel: ObservableObject {
             var part = clip
             part.start = run.lowerBound
             part.end = run.upperBound
+            part.position = position
             part.outPreset = nil
             part.outEffectEnabled = nil
             part.outBeatDivision = nil
@@ -3029,20 +3223,7 @@ final class SessionModel: ObservableObject {
             replacements[last].outEffectStrengthSetting = clip.outEffectStrengthSetting
         }
 
-        let selection = clip.clipGroup == nil ? [clip.id]
-            : groupedClipIDs(containing: clip.id).union(replacements.map(\.id))
-        change(label: "保留八拍區間") { project in
-            var track = project.tracks[laneIndex]
-            track.clips.replaceSubrange(clipIndex...clipIndex, with: replacements)
-            if track.automatic {
-                track.reflow(keepingPositions: crossfadePositionAnchors())
-            } else {
-                track.clips.sort { $0.position < $1.position }
-            }
-            project.tracks[laneIndex] = track
-            assignSelection(selection, primary: clip.id, track: track.id)
-        }
-        status = "已保留 \(indexes.count) 個八拍"
+        return replacements
     }
 
     private func trimToBeats(_ beats: Int, clip: TimelineClip) {
@@ -3074,6 +3255,45 @@ final class SessionModel: ObservableObject {
         split(clip, at: clip.start + (time - clip.position) * clip.rate)
     }
 
+    func razorCut(in clip: TimelineClip, at time: Double, snap: Bool, edgeTolerance: Double,
+                  sourceBeatTolerance: Double, musicalGrid: TimelineMusicalGrid?, division: MusicalSnapDivision)
+        -> TimelineRazorCut? {
+        let lower = clip.start + 0.020
+        let upper = clip.end - 0.020
+        guard busy == nil, clip.rate.isFinite, clip.rate > 0, lower <= upper,
+              time > clip.position, time < clip.finish else { return nil }
+        let bounds = lower...upper
+        let raw = clip.start + (time - clip.position) * clip.rate
+
+        func cut(at sourceTime: Double, snapped: Bool = false) -> TimelineRazorCut? {
+            guard sourceTime >= lower - 1e-9, sourceTime <= upper + 1e-9 else { return nil }
+            let safeTime = min(upper, max(lower, sourceTime))
+            return TimelineRazorCut(time: clip.position + (safeTime - clip.start) / clip.rate,
+                                    sourceTime: safeTime, snapped: snapped)
+        }
+
+        guard beatSnap, snap else { return cut(at: raw) }
+        if let edge = nearestClipEdge(to: time, excluding: clip, within: bounds, tolerance: edgeTolerance),
+           let result = cut(at: clip.start + (edge - clip.position) * clip.rate, snapped: true) {
+            return result
+        }
+        if let musicalGrid {
+            let snapped = musicalGrid.splitTime(time, in: clip, division: division)
+            // The grid can have no legal point in a short clip. Keep a free cut in that case.
+            let atGridLine = abs(musicalGrid.snap(snapped, division: division) - snapped) < 1e-9
+            if atGridLine { return cut(at: clip.start + (snapped - clip.position) * clip.rate, snapped: true) }
+        } else if let beat = nearbySourceBeat(at: raw, in: clip, within: bounds, tolerance: sourceBeatTolerance) {
+            return cut(at: beat, snapped: true)
+        }
+        return cut(at: raw)
+    }
+
+    func splitWithRazor(_ id: UUID, at cut: TimelineRazorCut) {
+        guard let clip = timelineClip(id) else { return }
+        let resumeTime = timelinePlaying ? player?.currentTime : nil
+        if split(clip, at: cut.sourceTime) { resumeTimeline(at: resumeTime) }
+    }
+
     private func beatBoundary(for clip: TimelineClip, after beats: Int) -> Double? {
         guard beats > 0, let grid = beatGrid(for: clip) else {
             status = "此片段沒有可用的拍點"
@@ -3092,12 +3312,13 @@ final class SessionModel: ObservableObject {
         return (source.firstBeat + phase * interval, interval)
     }
 
+    @discardableResult
     private func split(_ clip: TimelineClip, at sourceTime: Double, minimumSourceLength: Double = 0.020,
-                       rightTitle: String? = nil) {
-        guard busy == nil, sourceTime.isFinite else { return }
-        guard sourceTime - clip.start >= minimumSourceLength, clip.end - sourceTime >= minimumSourceLength else {
+                       rightTitle: String? = nil) -> Bool {
+        guard busy == nil, sourceTime.isFinite else { return false }
+        guard sourceTime >= clip.start + minimumSourceLength, sourceTime <= clip.end - minimumSourceLength else {
             status = "切點需要落在片段內"
-            return
+            return false
         }
         let group = clip.splitGroup ?? clip.id
         var left = clip
@@ -3123,7 +3344,7 @@ final class SessionModel: ObservableObject {
         right.crossfadeBend = nil
         right.splitGroup = group
         guard let lane = session.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == clip.id }) }),
-              let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clip.id }) else { return }
+              let index = session.tracks[lane].clips.firstIndex(where: { $0.id == clip.id }) else { return false }
 
         let selection = clip.clipGroup == nil ? [right.id] : groupedClipIDs(containing: clip.id).union([right.id])
         change(label: "分割片段") { project in
@@ -3134,6 +3355,7 @@ final class SessionModel: ObservableObject {
             assignSelection(selection, primary: right.id, track: track.id)
         }
         status = "已分割「\(clip.title)」"
+        return true
     }
 
     func removeClip() {
@@ -4217,6 +4439,16 @@ final class SessionModel: ObservableObject {
     func play() {
         guard busy == nil else { return }
         if playing && !previewingSource { pause(); return }
+        if cacheMatchesSession, playerScope == .timeline, let player {
+            let position = playhead < player.duration ? playhead : 0
+            if player.currentTime != position { player.currentTime = position }
+            applyAudioOutputSelection()
+            if player.play() {
+                playing = true
+                primeMasteringMonitor()
+                return
+            }
+        }
         playTimeline(at: playhead)
     }
 

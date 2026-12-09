@@ -192,12 +192,13 @@ private struct Editor: View {
     @State private var sourceMasteringBypassed = false
     @State private var arrangementSelection = ArrangementWorkspaceSelection()
     @State private var musicalTimeline = false
-    @State private var musicalReference: TimelineMusicalGrid?
+    @State private var manualMusicalBPM: (clipID: UUID?, bpm: Double)?
     @State private var musicalGainLine = true
     @State private var musicalPanLine = false
     @AppStorage("beatblocks.musicalSnapDivision") private var musicalSnapDivision: MusicalSnapDivision = .beat
     @State private var tool: TimelineTool = .pointer
     @State private var sourceCursor = 0.0
+    @State private var sourcePlaybackPosition = SourcePlaybackPosition()
     @State private var playbackEditContext = PlaybackEditContext()
     @State private var sourceFocus: TimelineFocus?
     @State private var sourceZoomRequest: SourceZoomRequest?
@@ -228,6 +229,7 @@ private struct Editor: View {
     @State private var dragPreview: DragPreview?
     @State private var marquee: MarqueeSelection?
     @State private var edgePreview: ClipEdgePreview?
+    @State private var razorGuide = TimelineRazorGuide()
     @State private var gainPreview: ClipGainPreview?
     @State private var joinPreview: CrossfadeWindow?
     @State private var activeJoinEdge: CrossfadeHandleSide?
@@ -258,8 +260,11 @@ private struct Editor: View {
     private var gainLineVisible: Bool { musicalTimeline ? musicalGainLine : showClipGainLine }
     private var panLineVisible: Bool { musicalTimeline ? musicalPanLine : showClipPanLine }
     private var musicalGrid: TimelineMusicalGrid? {
-        guard musicalTimeline else { return nil }
-        return musicalReference ?? TimelineMusicalGrid(bpm: 120, origin: 0)
+        guard musicalTimeline, let grid = model.timelineMusicalGrid else { return nil }
+        if let manualMusicalBPM, manualMusicalBPM.clipID == model.clipID {
+            return TimelineMusicalGrid(bpm: manualMusicalBPM.bpm, origin: grid.origin)
+        }
+        return grid
     }
 
     private var editorLayout: some View {
@@ -271,7 +276,7 @@ private struct Editor: View {
                     dragBlock(id: source.id, title: source.label, kind: .song)
                 }, dragSegment: { segment in
                     dragBlock(id: segment.id, title: segment.title, kind: .segment)
-                })
+                }, permitsTimelineRecut: mode != .source)
                 .frame(width: 256)
                 Divider()
                 if mode == .multitrack {
@@ -317,7 +322,7 @@ private struct Editor: View {
                     .accessibilityHidden(true)
             }
             if let preview = dragPreview, model.beatSnap, let guide = preview.destination?.guide {
-                snapBadge(guide, near: preview.point)
+                snapBadge(guide, near: preview.point, pending: preview.destination?.followsPointer == true)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -334,6 +339,14 @@ private struct Editor: View {
         .onPreferenceChange(TimelineViewport.self) { timelineViewport = $0 }
         .onChange(of: blockDragActive) { _, active in if !active { dragPreview = nil } }
         .onChange(of: edgeDragActive) { _, active in if !active { edgePreview = nil } }
+        .onChange(of: tool) { previous, _ in
+            razorGuide.clear()
+            if previous == .razor { NSCursor.arrow.set() }
+        }
+        .onChange(of: model.beatSnap) { _, _ in refreshRazorGuide(bypass: NSEvent.modifierFlags.contains(.option)) }
+        .onChange(of: musicalGrid) { _, _ in refreshRazorGuide(bypass: NSEvent.modifierFlags.contains(.option)) }
+        .onChange(of: musicalSnapDivision) { _, _ in refreshRazorGuide(bypass: NSEvent.modifierFlags.contains(.option)) }
+        .onChange(of: scale) { _, _ in razorGuide.clear() }
         .onChange(of: gainDragActive) { _, active in if !active { gainPreview = nil } }
         .onChange(of: joinDragActive) { _, active in
             if !active {
@@ -344,13 +357,14 @@ private struct Editor: View {
         .onChange(of: marqueeActive) { _, active in if !active { marquee = nil } }
 
         let selectionState = gestureState
-        .onChange(of: model.selectedClipIDs) { _, _ in refreshGroupFields() }
+        .onChange(of: model.selectedClipIDs) { _, _ in
+            clearEightCountSelection()
+            refreshGroupFields()
+        }
         .onChange(of: model.clipID) { _, _ in
             clearEightCountSelection()
             clipGridOpen = false
-            if musicalTimeline, musicalReference == nil {
-                musicalReference = model.selectedClip.flatMap(beatGrid(for:))
-            }
+            manualMusicalBPM = nil
         }
         .onChange(of: model.selectedClip?.duration) { _, _ in clearEightCountSelection() }
 
@@ -371,6 +385,8 @@ private struct Editor: View {
                (previous == .multitrack && current == .mixer) || (previous == .mixer && current == .multitrack) {
                 return
             }
+            if previous == .source { sourceCursor = currentSourcePosition }
+            sourcePlaybackPosition.lastElapsed = nil
             model.stop()
             sourceAuditioning = false
         }
@@ -378,11 +394,12 @@ private struct Editor: View {
             if mode == .source || isSingleSongMastering { model.stop() }
             sourceAuditioning = false
             sourceCursor = 0
+            sourcePlaybackPosition.lastElapsed = nil
             sourceMasteringBypassed = false
         }
         .onChange(of: sourceDJControlsVisible) { _, _ in refreshSourceAudition() }
         .onChange(of: model.documentRevision) { _, _ in
-            musicalReference = musicalTimeline ? referenceBeatGrid : nil
+            manualMusicalBPM = nil
             if model.importedAuditionSessionName != nil {
                 mode = .multitrack
                 timelineFocus = TimelineFocus(time: 0)
@@ -407,6 +424,7 @@ private struct Editor: View {
                          onTimelineZoom: zoomCurrentWorkspace,
                          onToggleWorkspace: toggleWorkspaceMode,
                          onArrangementPad: BuildEdition.isPro && mode == .arrangement ? activateArrangementPad : nil,
+                         onOptionChange: refreshRazorGuide,
                          loopPlaybackShortcutEnabled: mode != .arrangement,
                          profile: mode == .mastering || mode == .arrangement || mode == .mixer ? .beatBlocks : shortcutProfile,
                          onProfileAction: performProfileShortcut)
@@ -418,6 +436,9 @@ private struct Editor: View {
             splitAtPlayhead()
         }
         .onReceive(ticker) { _ in
+            let sourceElapsed = mode == .source && sourceAuditioning && model.isSourceWorkspacePreview
+                ? model.sourcePreviewElapsed : nil
+            if let sourceElapsed { sourcePlaybackPosition.lastElapsed = sourceElapsed }
             model.tick()
             if mode == .multitrack, model.timelinePlaying {
                 updatePlaybackEditContext()
@@ -427,9 +448,9 @@ private struct Editor: View {
                                                                documentDuration: timelineExtent + 12) {
                     timelineFocus = focus
                 }
-            } else if mode == .source, sourceAuditioning, model.seratoPreviewURL == nil,
-                      let elapsed = model.sourcePreviewElapsed {
-                sourceCursor = elapsed
+            } else if let sourceElapsed, !model.isSourceWorkspacePreview {
+                sourceCursor = sourceElapsed
+                sourcePlaybackPosition.lastElapsed = nil
             }
         }
         .sheet(isPresented: $pairFadeOpen) {
@@ -533,8 +554,8 @@ private struct Editor: View {
         VStack(spacing: 0) {
             toolBar
             Divider()
-            if let grid = musicalGrid {
-                musicalControls(grid)
+            if musicalTimeline {
+                musicalControls(musicalGrid)
                 Divider()
             }
             overview
@@ -719,30 +740,16 @@ private struct Editor: View {
 
     private func toggleMusicalTimeline() {
         musicalTimeline.toggle()
-        if musicalTimeline {
-            tool = .pointer
-            if musicalReference == nil { musicalReference = referenceBeatGrid }
-        }
+        if musicalTimeline { tool = .pointer }
+        else { manualMusicalBPM = nil }
     }
 
-    private var referenceBeatGrid: TimelineMusicalGrid? {
-        model.selectedClip.flatMap(beatGrid(for:))
-            ?? model.session.tracks.lazy.flatMap(\.clips).compactMap { beatGrid(for: $0) }.first
-    }
-
-    private func beatGrid(for clip: TimelineClip) -> TimelineMusicalGrid? {
-        guard let source = model.media(clip.source), let bpm = source.bpm else { return nil }
-        let tempo = bpm * clip.rate
-        guard (20...800).contains(tempo) else { return nil }
-        let origin = clip.position + (source.firstBeat - clip.start) / clip.rate
-        let bar = 240 / tempo
-        let phase = origin - floor(origin / bar) * bar
-        return TimelineMusicalGrid(bpm: tempo, origin: phase)
+    private var bypassTimelineSnap: Bool {
+        (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option)
     }
 
     private var activeMusicalSnap: TimelineMusicalGrid? {
-        guard model.beatSnap, !(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option)
-        else { return nil }
+        guard model.beatSnap, !bypassTimelineSnap else { return nil }
         return musicalGrid
     }
 
@@ -758,23 +765,36 @@ private struct Editor: View {
                                       division: musicalSnapDivision, within: clip.start...clip.end) ?? time
     }
 
-    private func musicalControls(_ grid: TimelineMusicalGrid) -> some View {
-        HStack(spacing: 8) {
+    private func musicalControls(_ grid: TimelineMusicalGrid?) -> some View {
+        let clipID = model.clipID
+        return HStack(spacing: 8) {
             Text("小節／拍")
                 .font(.system(size: 11, weight: .semibold))
-            DJTempoField(bpm: grid.bpm, range: 20...800, tint: accent,
-                         font: .system(size: 12, weight: .semibold, design: .monospaced),
-                         fieldHeight: 23) { bpm in
-                let bar = 240 / bpm
-                musicalReference = TimelineMusicalGrid(bpm: bpm, origin: grid.origin.truncatingRemainder(dividingBy: bar))
+            if let grid {
+                DJTempoField(bpm: grid.bpm, range: 20...800, tint: accent,
+                             font: .system(size: 12, weight: .semibold, design: .monospaced),
+                             fieldHeight: 23) { bpm in
+                    guard model.clipID == clipID else { return }
+                    manualMusicalBPM = (clipID, bpm)
+                }
+                .frame(width: 61)
+                .id(clipID)
+            } else {
+                Text(verbatim: "—")
+                    .frame(width: 61)
+                    .foregroundStyle(textSoft)
             }
-            .frame(width: 61)
             Text("BPM").font(.system(size: 10)).foregroundStyle(textSoft)
-            Button("取所選方塊拍格", systemImage: "waveform.path") {
-                musicalReference = model.selectedClip.flatMap(beatGrid(for:))
+            if grid == nil {
+                Text("此方塊尚無拍格")
+                    .font(.system(size: 11)).foregroundStyle(textSoft)
+            } else if manualMusicalBPM != nil {
+                Button("恢復自動拍格", systemImage: "waveform.path") { manualMusicalBPM = nil }
+            } else if clipID != nil {
+                Label("跟隨選取方塊", systemImage: "waveform.path")
+                    .font(.system(size: 11)).foregroundStyle(textSoft)
+                    .help("以方塊的播放 BPM 和歌曲第一拍畫拍格")
             }
-            .disabled(model.selectedClip.flatMap(beatGrid(for:)) == nil)
-            .help("從所選方塊取得 BPM 和第一拍")
             Spacer(minLength: 4)
             Picker("吸附單位", selection: $musicalSnapDivision) {
                 ForEach(MusicalSnapDivision.allCases, id: \.self) { division in
@@ -782,7 +802,7 @@ private struct Editor: View {
                 }
             }
             .fixedSize()
-            .disabled(!model.beatSnap)
+            .disabled(!model.beatSnap || grid == nil)
         }
         .controlSize(.small)
         .padding(.horizontal, 8)
@@ -793,7 +813,9 @@ private struct Editor: View {
     private var sourceWorkstation: some View {
         VStack(spacing: 0) {
             SourceWorkspace(model: model, envelope: model.sourceID.flatMap { waveforms[$0] },
-                            cursor: sourceCursor, focus: sourceFocus, zoomRequest: sourceZoomRequest, onSeek: seekSource,
+                            cursor: { currentSourcePosition },
+                            playingSource: sourceAuditioning && model.playing && model.isSourceWorkspacePreview,
+                            focus: sourceFocus, zoomRequest: sourceZoomRequest, onSeek: seekSource,
                             onRewind: {
                                 seekSource(0)
                                 sourceFocus = TimelineFocus(time: 0)
@@ -877,9 +899,11 @@ private struct Editor: View {
 
     private func toggleSourcePlayback() {
         guard let source = model.selectedSource else { return }
-        if sourceAuditioning, model.previewingSource, model.seratoPreviewURL == nil {
+        if sourceAuditioning, model.isSourceWorkspacePreview {
+            sourceCursor = currentSourcePosition
             model.togglePlayback()
         } else {
+            sourceCursor = currentSourcePosition
             if sourceCursor >= source.duration - 0.001 { sourceCursor = 0 }
             startSourceAudition(source.id)
         }
@@ -914,6 +938,7 @@ private struct Editor: View {
 
     private func startSourceAudition(_ id: UUID) {
         sourceAuditioning = true
+        sourcePlaybackPosition.lastElapsed = nil
         model.playAdjustedSource(id, at: sourceCursor, settings: sourcePlaybackSettings,
                                  captureMasteringMonitor: isSingleSongMastering)
     }
@@ -921,8 +946,8 @@ private struct Editor: View {
     private func refreshSourceAudition() {
         guard mode == .source || isSingleSongMastering, sourceAuditioning,
               model.seratoPreviewURL == nil, let id = model.sourceID else { return }
-        if let elapsed = model.sourcePreviewElapsed { sourceCursor = elapsed }
-        if model.playing && model.previewingSource {
+        sourceCursor = currentSourcePosition
+        if model.playing && model.isSourceWorkspacePreview {
             if let stem = model.sourceStemPreview {
                 model.playSourceStem(stem, at: sourceCursor, settings: sourcePlaybackSettings)
             } else {
@@ -937,7 +962,8 @@ private struct Editor: View {
     private func seekSource(_ seconds: Double) {
         guard let source = model.selectedSource, seconds.isFinite else { return }
         sourceCursor = min(source.duration, max(0, seconds))
-        guard sourceAuditioning, model.seratoPreviewURL == nil else { return }
+        sourcePlaybackPosition.lastElapsed = nil
+        guard sourceAuditioning, model.isSourceWorkspacePreview else { return }
         if let stem = model.sourceStemPreview, !stem.range.contains(sourceCursor) {
             model.stop()
             sourceAuditioning = false
@@ -948,7 +974,7 @@ private struct Editor: View {
 
     private func markSource() {
         guard let id = model.sourceID else { return }
-        model.addSourceMarker(id, at: sourceCursor)
+        model.addSourceMarker(id, at: currentSourcePosition)
     }
 
     private func toggleWorkspaceMode() {
@@ -969,7 +995,9 @@ private struct Editor: View {
     }
 
     private var currentSourcePosition: Double {
-        sourceAuditioning && model.seratoPreviewURL == nil ? (model.sourcePreviewElapsed ?? sourceCursor) : sourceCursor
+        guard sourceAuditioning else { return sourceCursor }
+        if model.isSourceWorkspacePreview, let elapsed = model.sourcePreviewElapsed { return elapsed }
+        return sourcePlaybackPosition.lastElapsed ?? sourceCursor
     }
 
     private func seekFromShortcut(_ target: Double?) -> Bool {
@@ -1131,17 +1159,17 @@ private struct Editor: View {
         .buttonStyle(EditorButton(primary: model.beatSnap))
         .accessibilityAddTraits(model.beatSnap ? .isSelected : [])
         .accessibilityLabel("拍點吸附（S）")
-        .help(musicalTimeline ? "按 S 切換拍格吸附，按住 Option 暫時取消。"
-              : "按 S 切換。靠近第一拍、拍點、標記或方塊邊緣時吸附。")
+        .help(musicalTimeline ? "按 S 切換吸附。裁切時可對齊其他片段的邊緣或拍格，按住 Option 暫時取消。"
+              : "按 S 切換吸附。裁切時可對齊其他音軌的片段邊緣，按住 Option 暫時取消。")
     }
 
-    private func snapBadge(_ guide: TimelineSnapGuide, near point: CGPoint) -> some View {
+    private func snapBadge(_ guide: TimelineSnapGuide, near point: CGPoint, pending: Bool = false) -> some View {
         let label: LocalizedStringKey
         switch guide.target {
         case .firstBeat: label = "第一拍對齊"
         case .marker: label = "已吸附標記"
         case .edge: label = "已吸附方塊邊緣"
-        case .beat: label = "已吸附拍點"
+        case .beat: label = pending ? "放開時對齊拍點" : "已吸附拍點"
         }
         let x = min(timelineViewport.maxX - 85, max(timelineViewport.minX + trackHeaderWidth + 85, point.x))
         return Label(label, systemImage: "scope")
@@ -1233,7 +1261,7 @@ private struct Editor: View {
                                                      measured: visibleRange, focus: timelineZoomRenderFocus)
             let ticks = TimelineTickScale(pointsPerSecond: scale, musicalGrid: musicalGrid,
                                           division: musicalSnapDivision)
-            let snapGuide = model.beatSnap ? dragPreview?.destination?.guide : nil
+            let snapGuide = model.beatSnap ? (edgePreview?.guide ?? dragPreview?.destination?.guide) : nil
             ScrollView(.vertical) {
                 HStack(alignment: .top, spacing: 0) {
                     VStack(spacing: 0) {
@@ -1268,6 +1296,12 @@ private struct Editor: View {
                                                    scale: scale, plots: plots,
                                                    height: 34 + laneHeight * Double(model.session.tracks.count))
                         }
+                        .overlay(alignment: .topLeading) {
+                            if tool == .razor {
+                                TimelineRazorLine(guide: razorGuide, scale: scale,
+                                                  height: max(geometry.size.height, 34 + laneHeight * Double(model.session.tracks.count)))
+                            }
+                        }
                         .background {
                             Rectangle().fill(Color.clear)
                                 .contentShape(Rectangle())
@@ -1287,10 +1321,12 @@ private struct Editor: View {
                         value: viewport.frame(in: .named("editor-surface")))
                 }
             }
+            .onDisappear { razorGuide.clear() }
         }
     }
 
     private func updateTimelineViewport(_ report: TimelineVisibleRange, documentDuration: Double) {
+        if report.start != visibleRange.start { razorGuide.clear() }
         visibleRange = report
         guard let focus = timelineZoomRenderFocus, focus.scale == report.pointsPerSecond else { return }
         let scale = report.pointsPerSecond
@@ -1646,19 +1682,23 @@ private struct Editor: View {
     }
 
     @ViewBuilder
-    private func trackTimelineContent(_ track: TrackLane, plot: ClosedRange<Double>, ticks: TimelineTickScale,
-                                      placements: [TimelineClipPlacement]) -> some View {
+    private func trackTimelineContent(_ track: TrackLane, plot: ClosedRange<Double>,
+                                      ticks: TimelineTickScale, placements: [TimelineClipPlacement]) -> some View {
         let drawableClips = track.clips.compactMap { clip -> TimelineDrawableClip? in
             let visible = adjustedClip(clip)
             guard let slice = TimelineDrawingSlice(start: visible.position * scale,
                 width: max(5, visible.duration * scale), plot: plot) else { return nil }
             return TimelineDrawableClip(original: clip, visible: visible, slice: slice)
         }
-        if musicalTimeline {
-            TimelineGrid(plot: plot, scale: scale, ticks: ticks)
+        let previewClips = placements.filter { $0.trackID == track.id }
+        if ticks.isMusical {
+            let occupied = drawableClips.map { $0.slice.origin...($0.slice.origin + $0.slice.width) }
+                + previewClips.map { $0.clip.position * scale...($0.clip.position * scale + max(5, $0.clip.duration * scale)) }
+            TimelineGrid(plot: plot, scale: scale, ticks: ticks, occupied: occupied)
                 .frame(width: plot.upperBound - plot.lowerBound)
                 .offset(x: plot.lowerBound)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         ForEach(markers(in: plot)) { marker in
             Rectangle().fill(Color.orange.opacity(0.28)).frame(width: 1)
@@ -1679,7 +1719,7 @@ private struct Editor: View {
                     .accessibilityHidden(true)
             }
         }
-        ForEach(placements.filter { $0.trackID == track.id }) { placement in
+        ForEach(previewClips) { placement in
             if let slice = TimelineDrawingSlice(start: placement.clip.position * scale,
                 width: max(5, placement.clip.duration * scale), plot: plot) {
                 dropGhost(placement.clip, tint: color(for: track), slice: slice)
@@ -1764,6 +1804,9 @@ private struct Editor: View {
                 if let guide = destination?.guide, dragPreview?.destination?.guide != guide {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 }
+                if let destination, let previous = dragPreview?.destination,
+                   previous.placements == destination.placements, previous.guide == destination.guide,
+                   previous.followsPointer == destination.followsPointer { return }
                 dragPreview = DragPreview(title: title, point: value.location, destination: destination)
             }
             .onEnded { value in
@@ -1789,19 +1832,17 @@ private struct Editor: View {
         guard let (track, frame) = laneAt(value.location) else { return nil }
         var time = (value.location.x - frame.minX) / scale
         var beatOffset = 0.0
-        if kind == .clip,
-           let origin = model.session.tracks.first(where: { $0.clips.contains { $0.id == id } }),
-           let clip = origin.clips.first(where: { $0.id == id }),
-           let originFrame = laneGeometry.frames[origin.id] {
+        if kind == .clip, let origin = model.movePreviewOrigin(id),
+           let originFrame = laneGeometry.frames[origin.trackID] {
+            let clip = origin.clip
             let grabOffset = (value.startLocation.x - originFrame.minX) / scale - clip.position
             time -= min(clip.duration, max(0, grabOffset))
-            if let firstBeat = model.firstBeatTime(in: clip) {
-                beatOffset = firstBeat - clip.position
-            }
+            beatOffset = origin.firstBeatOffset
         } else if kind == .song, let firstBeat = model.media(id)?.firstBeat, firstBeat.isFinite, firstBeat >= 0 {
             beatOffset = firstBeat
         }
         let musicalGuide: TimelineSnapGuide?
+        let unsnappedTime = time
         if let grid = activeMusicalSnap {
             let placement = grid.clipPlacement(at: time, beatOffset: beatOffset, division: musicalSnapDivision)
             time = placement.position
@@ -1813,6 +1854,18 @@ private struct Editor: View {
             let preview = model.movePreviewWithSnap(id, to: track, at: time, snapTolerance: placementSnapTolerance)
             guard let anchor = preview.placements.first(where: { $0.id == id }) else { return nil }
             let guide = abs(anchor.clip.position - time) < 1e-6 ? musicalGuide ?? preview.guide : preview.guide
+            if musicalGuide != nil, let leading = preview.placements.map(\.clip.position).min(),
+               let trailing = preview.placements.map(\.clip.position).max() {
+                let offset = TimelineZoom.dragPreviewOffset(pointer: unsnappedTime, anchor: anchor.clip.position,
+                                                           leading: leading, trailing: trailing)
+                let display = preview.placements.map { placement in
+                    var clip = placement.clip
+                    clip.position += offset
+                    return TimelineClipPlacement(trackID: placement.trackID, clip: clip)
+                }
+                return DropDestination(track: track, pointerTime: time, placements: display,
+                                       guide: guide, followsPointer: abs(offset * scale) > 0.5)
+            }
             return DropDestination(track: track, pointerTime: time, placements: preview.placements, guide: guide)
         }
         let preview = kind == .song
@@ -1985,7 +2038,6 @@ private struct Editor: View {
         }
         .frame(width: width, height: laneHeight - 12)
         .overlay {
-            clipGrid(clip, emphasized: true, slice: slice)
             shape.strokeBorder(tint, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
         }
         .overlay(alignment: .topLeading) { firstBeatMarker(for: clip, slice: slice) }
@@ -2030,18 +2082,6 @@ private struct Editor: View {
                 .clipped()
                 .accessibilityHidden(true)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func clipGrid(_ clip: TimelineClip, emphasized: Bool, slice: TimelineDrawingSlice) -> some View {
-        if musicalTimeline, let source = model.media(clip.source), let bpm = source.bpm {
-            ClipBeatGrid(bpm: bpm, firstBeat: source.firstBeat,
-                         sourceStart: slice.sourceTime(in: clip, at: 0),
-                         sourceEnd: slice.sourceTime(in: clip, at: slice.width),
-                         scale: slice.fullWidth / max(0.000_001, clip.end - clip.start), emphasized: emphasized)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
         }
     }
 
@@ -2102,7 +2142,6 @@ private struct Editor: View {
         .frame(width: width, height: laneHeight - 12)
         .background(tint.opacity(0.16), in: shape)
         .overlay {
-            clipGrid(visible, emphasized: selected, slice: slice)
             shape.strokeBorder(selected ? accent : tint.opacity(0.45), lineWidth: selected ? 2 : 1)
             ClipFadeShape(inFraction: visible.fadeIn / max(visible.duration, 0.001),
                           outFraction: visible.fadeOut / max(visible.duration, 0.001),
@@ -2111,11 +2150,14 @@ private struct Editor: View {
                 .foregroundStyle(tint)
                 .allowsHitTesting(false)
         }
-        .overlay(alignment: .topLeading) { firstBeatMarker(for: visible, slice: slice) }
         .contentShape(Rectangle())
         .gesture(SpatialTapGesture().onEnded { value in
             if tool == .razor {
-                splitClip(clip, in: track, at: (slice.origin + value.location.x) / scale)
+                let time = (slice.origin + value.location.x) / scale
+                if let cut = razorCut(clip, at: time, bypass: bypassTimelineSnap) {
+                    model.splitWithRazor(clip.id, at: cut)
+                    razorGuide.clear()
+                }
             } else {
                 selectBlock(clip, in: track)
             }
@@ -2163,7 +2205,9 @@ private struct Editor: View {
                                    hasEdge: slice.hasTrailingEdge, showsGrip: showHandles)
             }
         }
-        .overlay(alignment: .topLeading) { clipMarkerOverlay(visible, slice: slice) }
+        .overlay(alignment: .topLeading) {
+            clipMarkerOverlay(visible, slice: slice).allowsHitTesting(tool != .razor)
+        }
         .overlay(alignment: .topLeading) {
             if showHandles && width >= 33 && tool == .pointer {
                 let duration = max(visible.duration, 0.001)
@@ -2178,6 +2222,17 @@ private struct Editor: View {
         .opacity(silenced ? 0.48 : 1)
         .accessibilityLabel("\(clip.title)，\(formatTime(clip.position)) 開始")
         .contextMenu { clipContextMenu(clip, in: track) }
+        .modifier(TimelineRazorHover(enabled: tool == .razor) { phase in
+            switch phase {
+            case .active(let point):
+                TimelineRazorHover.cursor.set()
+                let time = (slice.origin + point.x) / scale
+                razorGuide.update(clip: clip, sliceOrigin: slice.origin, time: time,
+                                  cut: razorCut(clip, at: time, bypass: bypassTimelineSnap))
+            case .ended:
+                if razorGuide.clear(clipID: clip.id, sliceOrigin: slice.origin) { NSCursor.arrow.set() }
+            }
+        })
     }
 
     private func gainHandle(_ clip: TimelineClip, value: Double) -> some View {
@@ -2210,16 +2265,16 @@ private struct Editor: View {
         return min(18, max(-60, ((clip.gainDB + delta) * 10).rounded() / 10))
     }
 
-    private func splitClip(_ clip: TimelineClip, in track: TrackLane, at time: Double) {
-        guard model.busy == nil, time > clip.position, time < clip.finish else { return }
-        let splitTime = activeMusicalSnap?.splitTime(time, in: clip, division: musicalSnapDivision) ?? time
-        let sourceTime = clip.start + (splitTime - clip.position) * clip.rate
-        let snapped = model.snappedTrimTime(clip.id, leading: false, sourceTime: sourceTime,
-                                           snapTolerance: edgeSnapTolerance) ?? sourceTime
-        let end = clip.position + (snapped - clip.start) / clip.rate
-        model.select(clip.id, track: track.id)
-        model.seek(end > clip.position && end < clip.finish ? end : time)
-        model.splitAtPlayhead()
+    private func razorCut(_ clip: TimelineClip, at time: Double, bypass: Bool) -> TimelineRazorCut? {
+        model.razorCut(in: clip, at: time, snap: !bypass,
+                       edgeTolerance: trimSnapTolerance, sourceBeatTolerance: edgeSnapTolerance,
+                       musicalGrid: musicalGrid, division: musicalSnapDivision)
+    }
+
+    private func refreshRazorGuide(bypass: Bool) {
+        guard tool == .razor, let pointer = razorGuide.pointer else { return }
+        razorGuide.update(clip: pointer.clip, sliceOrigin: pointer.sliceOrigin, time: pointer.time,
+                          cut: razorCut(pointer.clip, at: pointer.time, bypass: bypass))
     }
 
     private func splitAtPlayhead() {
@@ -2522,9 +2577,13 @@ private struct Editor: View {
         case .trimStart, .trimEnd:
             let leading = edge == .trimStart
             let sourceEdge = leading ? clip.start : clip.end
-            preview.seconds = model.snappedTrimTime(clip.id, leading: leading, sourceTime: sourceEdge + delta * clip.rate,
-                                                    snapTolerance: edgeSnapTolerance, musicalGrid: activeMusicalSnap,
-                                                    division: musicalSnapDivision) ?? sourceEdge
+            let bypass = bypassTimelineSnap
+            let adjustment = model.trimPreview(clip.id, leading: leading, sourceTime: sourceEdge + delta * clip.rate,
+                                               snapTolerance: bypass ? 0 : snapTolerance,
+                                               musicalGrid: activeMusicalSnap, division: musicalSnapDivision,
+                                               sourceBeatTolerance: bypass ? 0 : edgeSnapTolerance)
+            preview.seconds = adjustment?.sourceTime ?? sourceEdge
+            preview.guide = adjustment?.guide
             if leading { preview.position = max(0, clip.position + (preview.seconds - clip.start) / clip.rate) }
         case .stretchStart, .stretchEnd:
             let leading = edge == .stretchStart
@@ -2601,6 +2660,8 @@ private struct Editor: View {
                     }
                     if model.selectedClipIDs.count == 1, let clip = model.selectedClip {
                         clipControls(clip)
+                    } else if model.selectedClipIDs.count > 1 {
+                        eightCountPicker()
                     } else if model.selectedClipIDs.isEmpty {
                         Text("可從空白處拖曳框選多個方塊。")
                             .font(.system(size: 12)).foregroundStyle(textSoft)
@@ -3117,14 +3178,13 @@ private struct Editor: View {
     }
 
     @ViewBuilder
-    private func eightCountPicker(_ clip: TimelineClip) -> some View {
-        let slices = model.eightCountSlices(for: clip)
-        let fullSlices = slices.filter { !$0.isPartial }
-        if !fullSlices.isEmpty {
+    private func eightCountPicker(_ clip: TimelineClip? = nil) -> some View {
+        let slices = model.selectedEightCountSlices
+        if !slices.isEmpty {
             InspectorDisclosure(.eightCounts) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 29, maximum: 44), spacing: 6)],
                           alignment: .leading, spacing: 6) {
-                    ForEach(fullSlices) { slice in
+                    ForEach(slices) { slice in
                         let selected = selectedEightCounts.contains(slice.index)
                         Button {
                             if selected { selectedEightCounts.remove(slice.index) }
@@ -3154,12 +3214,13 @@ private struct Editor: View {
                         Button("清除", action: clearEightCountSelection)
                     }
                 }
-                if model.eightCountRemainderBoundary(for: clip, slices: slices) != nil {
+                if let clip, model.eightCountRemainderBoundary(for: clip, slices: model.eightCountSlices(for: clip)) != nil {
                     Button("切開不足八拍", systemImage: "scissors", action: model.splitEightCountRemainder)
                         .buttonStyle(EditorButton())
-                        .disabled(model.busy != nil)
                 }
             }
+            .onChange(of: slices) { _, _ in clearEightCountSelection() }
+            .disabled(model.busy != nil)
         }
     }
 
@@ -3367,7 +3428,7 @@ enum TimelineTool: String, CaseIterable {
     var help: String {
         switch self {
         case .pointer: "選取、拖曳或裁切方塊"
-        case .razor: "點方塊切開，S 開啟時可吸附到拍點"
+        case .razor: "移動滑鼠預覽切線，點擊切開。S 吸附至方塊邊緣或拍點，Option 暫停吸附"
         case .stretch: "拖曳方塊兩端變速"
         case .marquee: "按住拖曳，跨軌框選多個方塊"
         }
@@ -3385,6 +3446,7 @@ private struct DropDestination {
     let pointerTime: Double
     let placements: [TimelineClipPlacement]
     let guide: TimelineSnapGuide?
+    var followsPointer = false
 }
 
 private struct MarqueeSelection {
@@ -3506,6 +3568,7 @@ private struct ClipEdgePreview {
     var rate: Double
     var position: Double
     var bend: Double = 0
+    var guide: TimelineSnapGuide?
 }
 
 private struct ClipGainPreview {
@@ -3580,6 +3643,11 @@ private struct PlaybackEditContext: Equatable {
     var djClips: [UUID: UUID] = [:]
 }
 
+private final class SourcePlaybackPosition {
+    // Keep the last audible position without invalidating the editor on every playback tick.
+    var lastElapsed: Double?
+}
+
 private struct TimelinePlaybackCursor: View {
     let running: Bool
     let position: () -> Double
@@ -3604,6 +3672,74 @@ private struct TimelinePlaybackCursor: View {
     }
 }
 
+private final class TimelineRazorGuide: ObservableObject {
+    // Only the line observes pointer movement, so hovering does not redraw the waveforms.
+    @Published private(set) var cut: TimelineRazorCut?
+    private(set) var pointer: (clip: TimelineClip, sliceOrigin: Double, time: Double)?
+
+    func update(clip: TimelineClip, sliceOrigin: Double, time: Double, cut: TimelineRazorCut?) {
+        pointer = (clip, sliceOrigin, time)
+        if self.cut != cut { self.cut = cut }
+    }
+
+    @discardableResult
+    func clear(clipID: UUID? = nil, sliceOrigin: Double? = nil) -> Bool {
+        if let clipID, let pointer, pointer.clip.id != clipID || pointer.sliceOrigin != sliceOrigin { return false }
+        pointer = nil
+        if cut != nil { cut = nil }
+        return true
+    }
+}
+
+private struct TimelineRazorLine: View {
+    @ObservedObject var guide: TimelineRazorGuide
+    let scale: Double
+    let height: Double
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let cut = guide.cut {
+                Rectangle()
+                    .fill(cut.snapped ? Color.cyan : accent.opacity(0.75))
+                    .frame(width: cut.snapped ? 1.5 : 1, height: height)
+                    .offset(x: cut.time * scale)
+            }
+        }
+        .frame(width: 1, height: height, alignment: .topLeading)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct TimelineRazorHover: ViewModifier {
+    let enabled: Bool
+    let onHover: (HoverPhase) -> Void
+
+    static let cursor: NSCursor = {
+        guard let symbol = NSImage(systemSymbolName: "scissors", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.white])) else { return .crosshair }
+        let image = NSImage(size: NSSize(width: 23, height: 23), flipped: false) { _ in
+            let shadow = NSShadow()
+            shadow.shadowColor = .black
+            shadow.shadowBlurRadius = 2
+            shadow.shadowOffset = NSSize(width: 0, height: -1)
+            shadow.set()
+            symbol.draw(in: NSRect(x: 2, y: 2, width: 19, height: 19))
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: 3, y: 11.5))
+    }()
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onContinuousHover(perform: onHover)
+                .onDisappear { onHover(.ended) }
+        } else {
+            content
+        }
+    }
+}
+
 private func timelineTickIndices(in plot: ClosedRange<Double>, spacing: Double, origin: Double) -> Range<Int> {
     guard spacing.isFinite, spacing > 0 else { return 0..<0 }
     let lower = (plot.lowerBound - origin) / spacing
@@ -3619,9 +3755,29 @@ private struct TimelineGrid: View {
     let scale: Double
     let ticks: TimelineTickScale
     var isRuler = false
+    var occupied: [ClosedRange<Double>] = []
 
     var body: some View {
-        Canvas { context, size in
+        Canvas { canvas, size in
+            var context = canvas
+            if !occupied.isEmpty {
+                var gaps = Path()
+                var nextStart = plot.lowerBound
+                for range in occupied.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                    let gapEnd = min(range.lowerBound, plot.upperBound)
+                    if gapEnd > nextStart {
+                        gaps.addRect(CGRect(x: nextStart - plot.lowerBound, y: 0,
+                                            width: gapEnd - nextStart, height: size.height))
+                    }
+                    nextStart = max(nextStart, range.upperBound)
+                    if nextStart >= plot.upperBound { break }
+                }
+                if nextStart < plot.upperBound {
+                    gaps.addRect(CGRect(x: nextStart - plot.lowerBound, y: 0,
+                                        width: plot.upperBound - nextStart, height: size.height))
+                }
+                context.clip(to: gaps)
+            }
             let origin = ticks.origin * scale
             func lines(spacing: Double, height: Double) -> Path {
                 var path = Path()
@@ -3636,51 +3792,6 @@ private struct TimelineGrid: View {
             let major = lines(spacing: ticks.majorInterval * scale, height: isRuler ? 7 : size.height)
             context.stroke(minor, with: .color(edge.opacity(0.55)), lineWidth: 0.7)
             context.stroke(major, with: .color(edge), lineWidth: 1)
-        }
-    }
-}
-
-struct ClipBeatGrid: View {
-    let bpm: Double
-    let firstBeat: Double
-    let sourceStart: Double
-    let sourceEnd: Double
-    let scale: Double
-    let emphasized: Bool
-
-    var body: some View {
-        Canvas { context, size in
-            guard (20...400).contains(bpm), firstBeat.isFinite,
-                  sourceStart.isFinite, sourceEnd.isFinite, sourceEnd >= firstBeat else { return }
-            let interval = 60 / bpm
-            let spacing = interval * scale
-            let division = spacing >= (emphasized ? 7 : 17) ? 1 : spacing >= 2.5 ? 4 : 16
-            guard spacing * Double(division) >= 8 else { return }
-            let groupDuration = interval * Double(division)
-            let first = ceil(max(0, sourceStart - firstBeat) / groupDuration - 0.000_001)
-            let last = floor((sourceEnd - firstBeat) / groupDuration + 0.000_001)
-            guard first <= last, last - first < 100_000 else { return }
-            var beats = Path()
-            var counts = Path()
-            var twoCounts = Path()
-            for group in stride(from: first, through: last, by: 1) {
-                let x = (firstBeat + group * groupDuration - sourceStart) * scale
-                let index = group * Double(division)
-                if index.truncatingRemainder(dividingBy: 16) == 0 {
-                    twoCounts.move(to: CGPoint(x: x, y: 17))
-                    twoCounts.addLine(to: CGPoint(x: x, y: size.height - 3))
-                } else if index.truncatingRemainder(dividingBy: 8) == 0 {
-                    counts.move(to: CGPoint(x: x, y: 19))
-                    counts.addLine(to: CGPoint(x: x, y: size.height - 5))
-                } else {
-                    beats.move(to: CGPoint(x: x, y: 25))
-                    beats.addLine(to: CGPoint(x: x, y: size.height - 5))
-                }
-            }
-            context.stroke(beats, with: .color(BeatBlocksPalette.grid.opacity(emphasized ? 0.19 : 0.10)), lineWidth: 1)
-            context.stroke(counts, with: .color(BeatBlocksPalette.grid.opacity(emphasized ? 0.42 : 0.25)), lineWidth: 1)
-            context.stroke(twoCounts, with: .color(accent.opacity(emphasized ? 0.9 : 0.68)),
-                           style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
         }
     }
 }

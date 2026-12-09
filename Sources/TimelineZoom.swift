@@ -18,6 +18,10 @@ enum TimelineZoom {
         let bounded = min(1, max(0, fraction))
         return min(limits.upperBound, limits.lowerBound * exp(log(limits.upperBound / limits.lowerBound) * bounded))
     }
+
+    static func dragPreviewOffset(pointer: Double, anchor: Double, leading: Double, trailing: Double) -> Double {
+        min(3600 - trailing, max(-leading, pointer - anchor))
+    }
 }
 
 enum MusicalSnapDivision: String, CaseIterable, Sendable {
@@ -53,6 +57,7 @@ struct TimelineMusicalGrid: Sendable, Equatable {
     }
 
     var beatDuration: Double { 60 / bpm }
+    var barDuration: Double { beatDuration * 4 }
 
     func clipPlacement(at position: Double, beatOffset: Double, division: MusicalSnapDivision)
         -> (position: Double, beatTime: Double) {
@@ -100,16 +105,18 @@ struct TimelineTickScale {
     let origin: Double
     private let fractionDigits: Int
     private let musicalBeat: Double?
+    var isMusical: Bool { musicalBeat != nil }
 
     init(pointsPerSecond: Double, musicalGrid: TimelineMusicalGrid? = nil,
          division: MusicalSnapDivision = .beat) {
         let scale = pointsPerSecond.isFinite && pointsPerSecond > 0 ? pointsPerSecond : 1
         origin = musicalGrid?.origin ?? 0
         musicalBeat = musicalGrid?.beatDuration
-        if let beat = musicalBeat {
-            let bar = beat * 4
-            let barStride = pow(2, max(0, ceil(log2(64 / (bar * scale)))))
-            majorInterval = beat * scale >= 64 ? beat : bar * barStride
+        if let grid = musicalGrid {
+            let beat = grid.beatDuration
+            let bar = grid.barDuration
+            let labeledBarStride = pow(2, max(0, ceil(log2(64 / (bar * scale)))))
+            majorInterval = beat * scale >= 64 ? beat : bar * labeledBarStride
             let requested = beat * division.beats
             if requested * scale >= 8, requested <= majorInterval {
                 minorInterval = requested
@@ -140,9 +147,9 @@ struct TimelineTickScale {
     func label(at time: Double, minimumFractionDigits: Int = 0) -> String {
         if let beat = musicalBeat {
             let steps = ((time - origin) / beat).rounded()
-            guard steps.isFinite, abs(steps) < 1e9 else { return "" }
+            guard steps.isFinite, steps >= 0, steps < 1e9 else { return "" }
             let index = Int(steps)
-            let beatInBar = (index % 4 + 4) % 4
+            let beatInBar = index % 4
             let bar = (index - beatInBar) / 4 + 1
             return majorInterval == beat ? "\(bar).\(beatInBar + 1)" : "\(bar)"
         }

@@ -1,24 +1,29 @@
 import SwiftUI
 
 struct BeatGridControls: View {
-    enum Layout { case popover, strip }
+    enum Layout: Equatable { case popover, strip }
 
     private enum Field: Hashable { case tempo, firstBeat }
 
     @ObservedObject var model: SessionModel
     @AppStorage("beatblocks.language") private var language: AppLanguage = .traditionalChinese
     let source: SourceMedia
-    var sourceCursor: Double? = nil
+    var sourceCursor: (() -> Double)? = nil
     var layout: Layout = .popover
+    var firstBeatDraft: Binding<String>? = nil
+    var permitsTimelineRecut = true
+    var calibrationScale: Double? = nil
 
     @State private var tempoText = ""
-    @State private var firstBeatText = ""
+    @State private var localFirstBeatText = ""
     @State private var applied = false
     @State private var lastTap: TimeInterval?
     @State private var tapIntervals: [TimeInterval] = []
     @FocusState private var focusedField: Field?
 
     private let jade = BeatBlocksPalette.cue
+    private var firstBeatInput: Binding<String> { firstBeatDraft ?? $localFirstBeatText }
+    private var firstBeatText: String { firstBeatInput.wrappedValue }
 
     var body: some View {
         Group {
@@ -30,13 +35,12 @@ struct BeatGridControls: View {
         .onAppear(perform: loadValues)
         .onChange(of: source.id) { _, _ in loadValues() }
         .onChange(of: source.bpm) { _, value in tempoText = value.map(display) ?? "" }
-        .onChange(of: source.firstBeat) { _, value in firstBeatText = display(value) }
+        .onChange(of: source.firstBeat) { _, value in firstBeatInput.wrappedValue = display(value) }
         .accessibilityElement(children: .contain)
         .environment(\.locale, language.locale)
     }
 
     private var popover: some View {
-        let playheadTime = sourceCursor ?? model.sourceTimeAtPlayhead(for: source.id)
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Label("原曲拍格", systemImage: "metronome")
@@ -73,7 +77,7 @@ struct BeatGridControls: View {
             feedback
 
             HStack(spacing: 8) {
-                playheadButton(playheadTime)
+                playheadButton
                 Spacer(minLength: 0)
                 applyButton
             }
@@ -86,7 +90,6 @@ struct BeatGridControls: View {
     }
 
     private var calibrationStrip: some View {
-        let playheadTime = sourceCursor ?? model.sourceTimeAtPlayhead(for: source.id)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -109,7 +112,7 @@ struct BeatGridControls: View {
                 stripSeparator
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        playheadButton(playheadTime)
+                        playheadButton
                         applyButton
                     }
                     HStack(spacing: 6) { analysisButtons }
@@ -154,7 +157,7 @@ struct BeatGridControls: View {
     }
 
     private var firstBeatField: some View {
-        TextField("0.000", text: $firstBeatText)
+        TextField("0.000", text: firstBeatInput)
             .monospacedDigit()
             .accessibilityLabel("原曲第一拍的秒數")
             .help("輸入從原曲開頭算起的秒數")
@@ -167,10 +170,12 @@ struct BeatGridControls: View {
     }
 
     @ViewBuilder private var nudgeButtons: some View {
-        Button("−10 ms") { nudgeFirstBeat(-0.010) }
+        Button("−10 ms", systemImage: "arrow.left") { nudgeFirstBeat(-0.010) }
             .accessibilityLabel("第一拍提早 10 毫秒")
-        Button("+10 ms") { nudgeFirstBeat(0.010) }
+            .help("第一拍提早 10 毫秒")
+        Button("+10 ms", systemImage: "arrow.right") { nudgeFirstBeat(0.010) }
             .accessibilityLabel("第一拍延後 10 毫秒")
+            .help("第一拍延後 10 毫秒")
     }
 
     @ViewBuilder private var feedback: some View {
@@ -189,17 +194,18 @@ struct BeatGridControls: View {
         }
     }
 
-    private func playheadButton(_ playheadTime: Double?) -> some View {
-        Button("從播放頭填入", systemImage: "scope") {
-            guard let time = playheadTime else { return }
-            firstBeatText = display(time)
+    private var playheadButton: some View {
+        let canLocate = sourceCursor != nil || model.sourceTimeAtPlayhead(for: source.id) != nil
+        return Button("校準第一拍", systemImage: "scope") {
+            guard let time = sourceCursor?() ?? model.sourceTimeAtPlayhead(for: source.id) else { return }
+            firstBeatInput.wrappedValue = SourceFirstBeatCalibration.draft(time, in: source, scale: calibrationScale)
             applied = false
             focusedField = nil
         }
-        .help(playheadTime == nil
-              ? "先把播放頭移到這首歌在時間軸上的片段"
-              : "將播放頭對應的原曲時間填入第一拍，再按套用拍格")
-        .disabled(playheadTime == nil || model.busy != nil)
+        .help(canLocate
+              ? "以播放頭位置設定第一拍，再按套用拍格"
+              : "先把播放頭移到這首歌在時間軸上的片段")
+        .disabled(!canLocate || model.busy != nil)
     }
 
     private var applyButton: some View {
@@ -222,7 +228,7 @@ struct BeatGridControls: View {
         .controlSize(.small)
         .disabled(tempo == nil || firstBeat == nil || model.busy != nil)
         .help("以這組 BPM 和第一拍更新段落建議，時間軸上的片段維持原位")
-        if model.recutTarget(for: source.id) != nil {
+        if layout == .popover, permitsTimelineRecut, model.recutTarget(for: source.id) != nil {
             Button("重新分析並切割", systemImage: "scissors") {
                 guard let tempo, let firstBeat else { return }
                 focusedField = nil
@@ -243,10 +249,7 @@ struct BeatGridControls: View {
     }
 
     private var firstBeat: Double? {
-        let input = numberInput(firstBeatText)
-        let value = input == display(source.firstBeat) ? source.firstBeat : Double(input)
-        guard let value, value.isFinite, value >= 0, value < source.duration else { return nil }
-        return value
+        SourceFirstBeatCalibration.time(from: firstBeatText, in: source)
     }
 
     private var hasChanges: Bool { tempo != source.bpm || firstBeat != source.firstBeat }
@@ -268,15 +271,15 @@ struct BeatGridControls: View {
 
     private func loadValues() {
         tempoText = source.bpm.map(display) ?? ""
-        firstBeatText = display(source.firstBeat)
+        firstBeatInput.wrappedValue = display(source.firstBeat)
         applied = false
         lastTap = nil
         tapIntervals.removeAll()
     }
 
     private func nudgeFirstBeat(_ delta: Double) {
-        let latest = max(0, source.duration - 0.001)
-        firstBeatText = display(min(latest, max(0, (firstBeat ?? source.firstBeat) + delta)))
+        let time = (firstBeat ?? source.firstBeat) + delta
+        firstBeatInput.wrappedValue = SourceFirstBeatCalibration.draft(time, in: source, scale: calibrationScale)
         focusedField = nil
         applied = false
     }
@@ -304,9 +307,33 @@ struct BeatGridControls: View {
     }
 
     private func numberInput(_ text: String) -> String {
+        SourceFirstBeatCalibration.numberInput(text)
+    }
+
+    private func display(_ value: Double) -> String { SourceFirstBeatCalibration.display(value) }
+}
+
+enum SourceFirstBeatCalibration {
+    static func numberInput(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? trimmed
     }
 
-    private func display(_ value: Double) -> String { String(format: "%.3f", value) }
+    static func display(_ value: Double) -> String { String(format: "%.3f", value) }
+
+    static func time(from text: String, in source: SourceMedia) -> Double? {
+        let input = numberInput(text)
+        let value = input == display(source.firstBeat) ? source.firstBeat : Double(input)
+        guard let value, value.isFinite, value >= 0, value < source.duration else { return nil }
+        return value
+    }
+
+    static func draft(_ time: Double, in source: SourceMedia, scale: Double?) -> String {
+        let drawingScale = min(100_000_000, max(1, scale ?? 1))
+        // The displayed draft must resolve finer than a screen point at the current zoom.
+        let places = max(3, Int(ceil(log10(drawingScale))) + 1)
+        let last = max(0, source.duration - pow(10, -Double(places)))
+        let bounded = min(max(0, time), last)
+        return String(format: "%.*f", places, bounded)
+    }
 }

@@ -9,6 +9,7 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
     @ObservedObject var model: SessionModel
     let dragSong: (SourceMedia) -> SongGesture
     let dragSegment: (SourceSegment) -> SegmentGesture
+    var permitsTimelineRecut = true
     @State private var editingGrid = false
     @State private var showingSerato = false
     @State private var openedSerato = false
@@ -166,7 +167,8 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
                         .accessibilityLabel("調整拍格")
                         .disabled(model.busy != nil)
                         .popover(isPresented: $editingGrid, arrowEdge: .trailing) {
-                            BeatGridControls(model: model, source: source).id(source.id)
+                            BeatGridControls(model: model, source: source, permitsTimelineRecut: permitsTimelineRecut)
+                                .id(source.id)
                         }
                 }
             }
@@ -174,7 +176,7 @@ struct WorkspaceSidebar<SongGesture: Gesture, SegmentGesture: Gesture>: View {
                 if timingAlertsEnabled, let check = model.beatGridCheck(for: source.id) {
                     sourceTiming(check)
                 }
-                if source.bpm != nil { recutControls(source) }
+                if permitsTimelineRecut, source.bpm != nil { recutControls(source) }
             }
             if let source = model.selectedSource, !source.segments.isEmpty {
                 ScrollView {

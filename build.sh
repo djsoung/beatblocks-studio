@@ -198,8 +198,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>$product</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.10.7</string>
-    <key>CFBundleVersion</key><string>25</string>
+    <key>CFBundleShortVersionString</key><string>0.10.12</string>
+    <key>CFBundleVersion</key><string>30</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

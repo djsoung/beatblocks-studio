@@ -1,0 +1,32 @@
+1 ICON "BeatBlocks.ico"
+
+#ifdef BEATBLOCKS_WINDOWS_PRO
+#define BEATBLOCKS_PRODUCT_NAME "BeatBlocks Studio PRO\0"
+#else
+#define BEATBLOCKS_PRODUCT_NAME "BeatBlocks Studio Lite\0"
+#endif
+
+1 VERSIONINFO
+ FILEVERSION 0,1,1,0
+ PRODUCTVERSION 0,1,1,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "DJ Soung\0"
+      VALUE "FileDescription", "BeatBlocks Studio for Windows\0"
+      VALUE "FileVersion", "0.1.1\0"
+      VALUE "ProductName", BEATBLOCKS_PRODUCT_NAME
+      VALUE "ProductVersion", "0.1.1 Preview\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

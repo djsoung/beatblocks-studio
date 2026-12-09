@@ -395,9 +395,14 @@ private func checkPlaybackClock(in directory: URL) async throws {
     model.tick()
     try require(model.playhead == paused, "The playback clock advanced while paused")
 
+    var resumeStates: [Bool] = []
+    let resumeUpdates = model.$playing.dropFirst().sink { resumeStates.append($0) }
     model.play()
+    resumeUpdates.cancel()
     try require(model.playing && abs(model.playhead - paused) < 0.10,
                 "Resuming did not use the paused playback position")
+    try require(resumeStates == [true],
+                "Resuming a prepared mix tore down the paused transport before playing")
     model.seek(duration - 0.12)
     let finishDeadline = ContinuousClock.now + .seconds(2)
     while model.playing, ContinuousClock.now < finishDeadline {
@@ -407,6 +412,23 @@ private func checkPlaybackClock(in directory: URL) async throws {
     try require(!model.playing && !model.previewingSource && model.playhead == 0,
                 "Natural timeline completion did not stop and return the playhead to the start")
     print("Playback clock: advances without UI ticks, isolated meter updates, seek, pause, resume and natural end verified")
+
+    try require(model.playOriginalSource(source.id, at: 0.25) && model.isSourceWorkspacePreview,
+                "Single-song playback must expose its own source clock")
+    let startSource = model.sourcePreviewElapsed ?? 0
+    let sourceDeadline = ContinuousClock.now + .seconds(1)
+    while (model.sourcePreviewElapsed ?? 0) < startSource + 0.06, ContinuousClock.now < sourceDeadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try require((model.sourcePreviewElapsed ?? 0) >= startSource + 0.06,
+                "The source clock must advance independently of the editor redraw cadence")
+    model.seekSourcePreview(1.25)
+    try require(abs((model.sourcePreviewElapsed ?? 0) - 1.25) < 0.1,
+                "Seeking in the source workspace must update the source audio clock")
+    model.toggleSeratoPreview(sourceURL)
+    try require(model.playing && model.previewingSource && !model.isSourceWorkspacePreview,
+                "Serato audition must not drive the single-song cursor")
+    print("Source playback clock: live position, source seek and independent Serato audition verified")
 }
 
 @MainActor
@@ -642,7 +664,64 @@ func checkEightCountSelection(_ model: SessionModel, media: SourceMedia, segment
     try require(unlocked.count == 2 && unlocked[0].finish - unlocked[1].position > 0
                 && unlocked[0].finish - unlocked[1].position <= 0.025,
                 "Unlocking a lane did not allow a short crossfade between separated eight-counts")
-    print("Eight counts: separate fractional ending, exact four-beat endings, clip settings, selected runs and undo verified")
+    model.addTrack()
+    guard let joinedTrack = model.selectedTrack?.id else {
+        throw CheckFailure(message: "Eight-count fixture needs a track for contiguous clips")
+    }
+    model.add(segment.id, to: joinedTrack, at: timelineStart)
+    guard let firstID = model.selectedClip?.id else { throw CheckFailure(message: "Missing three-count clip") }
+    let join = gridStart + 24 * beat
+    model.editClip(firstID) { clip in
+        clip.start = sourceStart
+        clip.end = join
+        clip.gainDB = -3
+    }
+    guard let firstClip = model.selectedClip else { throw CheckFailure(message: "Missing configured three-count clip") }
+    model.add(segment.id, to: joinedTrack, at: firstClip.finish)
+    guard let shortID = model.selectedClip?.id else { throw CheckFailure(message: "Missing adjacent short clip") }
+    model.editClip(shortID) { clip in
+        clip.start = join
+        clip.end = join + 4 * beat
+        clip.gainDB = -6
+    }
+    guard let shortClip = model.selectedClip else { throw CheckFailure(message: "Missing configured short clip") }
+    try require(model.selectedEightCountSlices.isEmpty,
+                "A single partial clip changed its previous eight-count options")
+    model.add(segment.id, to: joinedTrack, at: neighborPosition)
+    guard let unrelated = model.selectedClip else { throw CheckFailure(message: "Missing unrelated clip") }
+
+    model.selectClips([shortID, firstID], primary: shortID)
+    let counts = model.selectedEightCountSlices
+    try require(counts.map(\.index) == [1, 2, 3, 4] && counts.last?.isPartial == true
+                && counts.last?.start == shortClip.start && counts.last?.end == shortClip.end,
+                "Three counts and a separately cut short clip did not display as four in timeline order")
+    let beforeKeep = model.selectedTrack?.clips
+    model.keepEightCounts([1, 2, 3, 4])
+    try require(model.selectedTrack?.clips == beforeKeep, "Keeping every count modified the selected clips")
+    model.keepEightCounts([3, 4])
+    guard let retained = model.selectedTrack?.clips, retained.count == 3 else {
+        throw CheckFailure(message: "Keeping counts across a clip boundary lost an unrelated clip")
+    }
+    try require(retained[0].id == firstID && retained[0].start == counts[2].start && retained[0].end == join
+                && retained[0].position == firstClip.position && retained[0].gainDB == -3
+                && retained[1].id == shortID && retained[1].start == shortClip.start
+                && retained[1].end == shortClip.end && retained[1].position == retained[0].finish
+                && retained[1].gainDB == -6 && retained[2] == unrelated,
+                "Keeping counts three and four changed their audio boundaries, clip settings, or unrelated placement")
+    model.undo()
+    try require(model.selectedTrack?.clips == beforeKeep && model.selectedClipIDs == [firstID, shortID],
+                "One undo did not restore the complete joined eight-count selection")
+    model.keepEightCounts([4])
+    try require(model.selectedClip?.id == shortID && model.selectedClip?.position == firstClip.position
+                && model.selectedTrack?.clips.map(\.id) == [shortID, unrelated.id],
+                "Keeping count four alone did not keep the independently cut clip")
+    model.undo()
+
+    model.selectClips([firstID, unrelated.id], primary: firstID)
+    try require(model.selectedEightCountSlices.isEmpty, "Eight-count selection skipped an unselected intervening clip")
+    model.selectClips([original.id, shortID], primary: shortID)
+    try require(model.selectedEightCountSlices.isEmpty, "Eight-count selection combined clips from separate tracks")
+    print("Eight counts: separate fractional ending, adjacent 3+1 numbering, selected runs and undo verified")
 }
 
 @MainActor

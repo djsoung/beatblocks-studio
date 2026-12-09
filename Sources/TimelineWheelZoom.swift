@@ -402,15 +402,21 @@ private final class TimelineWheelView: NSView {
         guard let scale = scale?.wrappedValue, scale.isFinite, scale > 0, window != nil else { return }
         let visible = visibleRect
         let point = convert(NSPoint(x: visible.midX, y: visible.midY), to: nil)
-        guard let scroll = placementScroll ?? timelineScrollView(at: point), let document = scroll.documentView else {
+        guard let scroll = placementScroll ?? timelineScrollView(at: point), var document = scroll.documentView else {
             retryPlacement()
             return
         }
-        let clip = scroll.contentView
-        observeViewport(clip, document: document)
+        var completedPlacement = false
         if let placement {
-            scroll.layoutSubtreeIfNeeded()
             let scaleMatches = placement.scale.map { abs($0 - scale) < 0.0001 } ?? true
+            if scaleMatches, !documentMatches(placement, document: document) {
+                scroll.layoutSubtreeIfNeeded()
+                guard let laidOutDocument = scroll.documentView else {
+                    retryPlacement()
+                    return
+                }
+                document = laidOutDocument
+            }
             if !scaleMatches || !documentMatches(placement, document: document) {
                 // Don't pair a new scale with the origin from the old scroll geometry.
                 if retryPlacement() { return }
@@ -419,14 +425,18 @@ private final class TimelineWheelView: NSView {
             placementScroll = nil
             if scaleMatches {
                 place(placement, at: scale, in: scroll, document: document)
+                completedPlacement = true
             }
         }
+        let clip = scroll.contentView
+        observeViewport(clip, document: document)
         guard let callback = viewportCallback else { return }
         let width = Double(clip.bounds.width) / scale
         let start = Double(clip.bounds.minX - document.frame.minX) / scale
         guard width.isFinite, width > 0, start.isFinite else { return }
         let next = TimelineVisibleRange(start: max(0, start), duration: width, pointsPerSecond: scale)
-        if let lastViewport,
+        // A no-op reveal still needs to clear the caller's pending focus.
+        if !completedPlacement, let lastViewport,
            lastViewport.pointsPerSecond == next.pointsPerSecond,
            abs(lastViewport.start - next.start) * scale < 0.5,
            abs(lastViewport.duration - next.duration) * scale < 0.5 { return }

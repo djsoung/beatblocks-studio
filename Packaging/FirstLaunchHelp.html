@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{APP}} · 首次開啟助手</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: #132536;
+      background: #edf4f6;
+      font: 1rem/1.65 -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
+    }
+    main { width: min(100% - 2rem, 46rem); margin: 2.5rem auto; }
+    header { display: flex; gap: 1rem; align-items: center; margin-bottom: 1.4rem; }
+    header img { width: 4rem; height: 4rem; object-fit: contain; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.3rem); line-height: 1.25; }
+    h2 { font-size: 1.15rem; margin-bottom: .55rem; }
+    header p, .requirements, figure figcaption { color: #435a69; }
+    section, details { background: #fff; border: 1px solid #d7e4e8; border-radius: 1rem; padding: 1.3rem; }
+    section + section, details { margin-top: 1rem; }
+    figure { margin: .85rem 0 1.15rem; text-align: center; padding: 1.1rem .5rem; background: #f0f7f6; border-radius: .8rem; }
+    .diagram { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: .35rem; }
+    .item { display: flex; flex-direction: column; align-items: center; gap: .45rem; font-size: .88rem; font-weight: 650; }
+    .item img { width: 4.1rem; height: 4.1rem; object-fit: contain; }
+    .folder {
+      position: relative; display: grid; place-items: center; width: 3.9rem; height: 2.85rem;
+      margin: .7rem 0 .55rem; border: 1px solid #39788d; border-radius: .4rem;
+      background: linear-gradient(#8fd4e8, #55abc6); color: #123744; font-size: 1.3rem;
+    }
+    .folder::before {
+      content: ""; position: absolute; top: -.4rem; left: .2rem; border-radius: .25rem .25rem 0 0;
+      width: 1.4rem; height: .4rem; background: #39788d;
+    }
+    .arrow { font-size: clamp(1.7rem, 6vw, 2.75rem); color: #145e56; }
+    figure figcaption { margin-top: .7rem; font-size: .92rem; }
+    ol { margin: .45rem 0 0; padding-inline-start: 1.35rem; }
+    li + li { margin-top: .25rem; }
+    .requirements { font-size: .88rem; margin-top: .75rem; }
+    a { color: #15635b; text-underline-offset: .15em; }
+    summary { cursor: pointer; font-weight: 650; }
+    details p { margin-top: .5rem; }
+    .support { margin-top: .5rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="data:image/png;base64,{{ICON}}" alt="">
+      <div>
+        <h1>首次開啟助手</h1>
+        <p>{{APP}} {{VERSION}}</p>
+      </div>
+    </header>
+    <section aria-labelledby="install">
+      <h2 id="install">拖曳安裝</h2>
+      <figure>
+        <div class="diagram" aria-hidden="true">
+          <div class="item"><img src="data:image/png;base64,{{ICON}}" alt="">BeatBlocks Studio</div>
+          <span class="arrow">→</span>
+          <div class="item"><span class="folder">A</span>應用程式</div>
+        </div>
+        <figcaption>把 App 拖到同一個 DMG 視窗的 Applications 捷徑。</figcaption>
+      </figure>
+      <ol>
+        <li>在 Finder 的 DMG 視窗，把 <strong>{{APP}}.app</strong> 拖到右邊的 <strong>Applications</strong>。</li>
+        <li>等複製完成後，到「應用程式」開啟 {{APP}}，再退出 DMG。</li>
+      </ol>
+      <p class="requirements">適用於 Apple 晶片 Mac，macOS 14 或更新版本。</p>
+    </section>
+    <section aria-labelledby="first-launch">
+      <h2 id="first-launch">如果 macOS 顯示安全性提示</h2>
+      <p>這個版本使用本機簽署，尚未經 Apple 公證。請先核對 DMG 的來源。確認後可依 Apple 說明，在「系統設定」的「隱私權與安全性」查看這個 App 的開啟選項。</p>
+      <p class="support"><a href="https://support.apple.com/zh-tw/102445">Apple 官方首次開啟說明</a></p>
+    </section>
+    <details lang="en">
+      <summary>English instructions</summary>
+      <ol>
+        <li>In the DMG window, drag <strong>{{APP}}.app</strong> onto <strong>Applications</strong>.</li>
+        <li>After copying, open {{APP}} from Applications. Then eject the disk image.</li>
+      </ol>
+      <p>This locally signed build is not notarized. If macOS displays a warning, verify the download source and consult the <a href="https://support.apple.com/en-us/102445">Apple first-launch guide</a>.</p>
+      <p>Requires an Apple silicon Mac with macOS 14 or later.</p>
+    </details>
+  </main>
+</body>
+</html>

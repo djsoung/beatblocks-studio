@@ -12,7 +12,8 @@ struct SourceWorkspace: View {
 
     @ObservedObject var model: SessionModel
     let envelope: AudioEnvelope?
-    let cursor: Double
+    let cursor: () -> Double
+    let playingSource: Bool
     let focus: TimelineFocus?
     let zoomRequest: SourceZoomRequest?
     let onSeek: (Double) -> Void
@@ -28,6 +29,7 @@ struct SourceWorkspace: View {
 
     @State private var zoom: Double?
     @State private var viewportFocus: TimelineFocus?
+    @State private var wheelFocus: TimelineFocus?
     @State private var focusPending = false
     @State private var measuredViewport: SourceWaveformViewport?
     @State private var sliderAnchor: TimelineFocus?
@@ -36,6 +38,9 @@ struct SourceWorkspace: View {
     @State private var continuousFXOpen = true
     @State private var inlineToolToReveal: InlineTool?
     @State private var insertEffectOpen = false
+    @State private var firstBeatDraft: (sourceID: UUID, text: String)?
+    @State private var firstBeatDragOrigin: Double?
+    @GestureState private var draggingFirstBeat = false
     @AppStorage("beatblocks.sourceBeatGridControls") private var showBeatGridControls = true
     @AppStorage("beatblocks.sourcePlaybackFollow") private var playbackFollow: PlaybackFollowMode = .off
     @AppStorage("beatblocks.sourceQuantizationInterval") private var sourceQuantizationInterval: SourceQuantizationInterval = .eightBeats
@@ -59,7 +64,7 @@ struct SourceWorkspace: View {
                         header(for: source, scale: scale, limits: limits)
                             .frame(height: 43)
                         Divider()
-                        toolRail(for: source)
+                        toolRail(for: source, scale: scale)
                         Divider()
                         GeometryReader { plot in
                             waveform(for: source, in: plot.size, scale: scale, limits: limits)
@@ -71,8 +76,14 @@ struct SourceWorkspace: View {
                             resizeWaveform(to: scale * zoomRequest.factor, source: source, limits: limits)
                         }
                     }
-                    .onChange(of: cursor) { _, position in
-                        followPlayback(position, source: source, scale: scale)
+                    .background {
+                        if playbackFollow != .off {
+                            TimelineView(.animation(minimumInterval: 0.05, paused: !playingSource)) { _ in
+                                Color.clear.onChange(of: cursor()) { _, position in
+                                    followPlayback(position, source: source, scale: scale)
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -93,13 +104,17 @@ struct SourceWorkspace: View {
             sliderAnchor = nil
             stemDraft = nil
             insertEffectOpen = false
+            firstBeatDraft = nil
+            firstBeatDragOrigin = nil
             reveal(TimelineFocus(time: 0))
         }
         .onChange(of: model.selectedSource?.wholeSongStemParts) { _, _ in stemDraft = nil }
+        .onChange(of: showBeatGridControls) { _, visible in
+            if !visible { firstBeatDraft = nil }
+        }
     }
 
     private func header(for source: SourceMedia, scale: Double, limits: ClosedRange<Double>) -> some View {
-        let cursorLabel = sourceTimeLabel(bounded(cursor, to: source.duration), scale: scale)
         return HStack(spacing: 10) {
             Image(systemName: "waveform")
                 .foregroundStyle(jade)
@@ -124,18 +139,21 @@ struct SourceWorkspace: View {
             .controlSize(.small)
             .help("縮放至完整原曲")
             .disabled(scale <= limits.lowerBound)
-            Text("\(cursorLabel) / \(formatTime(source.duration))")
-                .font(.system(size: 11, design: .monospaced))
-                .monospacedDigit()
-                .fixedSize()
-                .foregroundStyle(jade)
-                .accessibilityLabel("原曲播放頭 \(cursorLabel)")
+            TimelineView(.animation(minimumInterval: 0.05, paused: !playingSource)) { _ in
+                let label = sourceTimeLabel(bounded(cursor(), to: source.duration), scale: scale)
+                Text("\(label) / \(formatTime(source.duration))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .monospacedDigit()
+                    .fixedSize()
+                    .foregroundStyle(jade)
+                    .accessibilityLabel("原曲播放頭 \(label)")
+            }
         }
         .padding(.horizontal, 12)
         .background(panel)
     }
 
-    private func toolRail(for source: SourceMedia) -> some View {
+    private func toolRail(for source: SourceMedia, scale: Double) -> some View {
         let progress = model.stemProgress.flatMap { $0.sourceID == source.id ? $0 : nil }
         let showsContinuousFX = BuildEdition.isPro && continuousFXOpen
         let toolRowHeight: CGFloat = showBeatGridControls || showsContinuousFX ? 77 : 64
@@ -161,7 +179,9 @@ struct SourceWorkspace: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 0) {
                             if showBeatGridControls {
-                                BeatGridControls(model: model, source: source, sourceCursor: cursor, layout: .strip)
+                                BeatGridControls(model: model, source: source, sourceCursor: cursor, layout: .strip,
+                                                 firstBeatDraft: firstBeatInput(for: source),
+                                                 calibrationScale: scale)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .id(source.id)
                                     .id(InlineTool.beatGrid)
@@ -374,12 +394,14 @@ struct SourceWorkspace: View {
                     Button("回到原曲開頭", systemImage: "backward.end.fill", action: onRewind)
                         .labelStyle(.iconOnly)
                         .buttonStyle(EditorButton())
-                    Button(AppText.label(model.playing ? "暫停原曲" : "播放原曲"),
-                           systemImage: model.playing ? "pause.fill" : "play.fill", action: onTogglePlayback)
+                    Button(AppText.label(playingSource ? "暫停原曲" : "播放原曲"),
+                           systemImage: playingSource ? "pause.fill" : "play.fill", action: onTogglePlayback)
                         .buttonStyle(EditorButton(primary: true))
                     PlaybackLoopButton(model: model)
-                    Text(formatTime(cursor, precise: true))
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    TimelineView(.animation(minimumInterval: 0.05, paused: !playingSource)) { _ in
+                        Text(formatTime(cursor(), precise: true))
+                            .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    }
                 }
                 .disabled(transportDisabled)
                 Spacer(minLength: 3).layoutPriority(-1)
@@ -428,11 +450,12 @@ struct SourceWorkspace: View {
 
     private func reveal(_ focus: TimelineFocus?) {
         viewportFocus = focus
+        wheelFocus = nil
         focusPending = focus != nil
     }
 
     private func zoomAnchor(for source: SourceMedia) -> TimelineFocus {
-        let playhead = bounded(cursor, to: source.duration)
+        let playhead = bounded(cursor(), to: source.duration)
         guard let observed = measuredViewport, observed.source == source.id else { return TimelineFocus(time: playhead) }
         return TimelineVisibleRange(start: observed.documentStart / observed.scale,
                                     duration: observed.width / observed.scale, pointsPerSecond: observed.scale)
@@ -447,8 +470,8 @@ struct SourceWorkspace: View {
     }
 
     private func followPlayback(_ position: Double, source: SourceMedia, scale: Double) {
-        guard playbackFollow != .off, model.playing, model.previewingSource, model.seratoPreviewURL == nil,
-              !focusPending, let viewport = measuredViewport, viewport.source == source.id,
+        guard playingSource, !focusPending, wheelFocus == nil,
+              let viewport = measuredViewport, viewport.source == source.id,
               viewport.scale == scale else { return }
         let visible = TimelineVisibleRange(start: viewport.documentStart / scale, duration: viewport.width / scale,
                                            pointsPerSecond: scale)
@@ -464,8 +487,11 @@ struct SourceWorkspace: View {
         let height = max(0, viewport.height - 14)
         let visible = measuredViewport.flatMap { $0.source == source.id ? $0 : nil }
         let tiles = SourceWaveformViewport.displayedTiles(documentWidth: width, viewportWidth: viewport.width,
-            tileWidth: tileWidth, scale: scale, measured: visible, focus: focusPending ? viewportFocus : nil)
-        let playhead = bounded(cursor, to: source.duration)
+            tileWidth: tileWidth, scale: scale, measured: visible,
+            focus: wheelFocus?.scale == scale ? wheelFocus : (focusPending ? viewportFocus : nil))
+        let firstBeat = showBeatGridControls
+            ? SourceFirstBeatCalibration.time(from: firstBeatInput(for: source).wrappedValue, in: source) ?? source.firstBeat
+            : source.firstBeat
         let markers = (source.sourceMarkers ?? []).filter { marker in
             marker.time.isFinite && (0...source.duration).contains(marker.time)
                 && tiles.contains(Int((marker.time * scale / tileWidth).rounded(.down)))
@@ -482,7 +508,7 @@ struct SourceWorkspace: View {
                         ForEach(tiles, id: \.self) { index in
                             let offset = Double(index) * tileWidth
                             let tile = min(tileWidth, width - offset)
-                            waveformTile(for: source, offset: offset, width: tile, height: height,
+                            waveformTile(for: source, firstBeat: firstBeat, offset: offset, width: tile, height: height,
                                          scale: scale, sourceWidth: sourceWidth)
                                 .offset(x: offset)
                         }
@@ -497,8 +523,9 @@ struct SourceWorkspace: View {
             })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("原曲波形")
-            .accessibilityValue(sourceTimeLabel(playhead, scale: scale))
+            .accessibilityValue(sourceTimeLabel(bounded(cursor(), to: source.duration), scale: scale))
             .accessibilityAdjustableAction { direction in
+                let playhead = bounded(cursor(), to: source.duration)
                 switch direction {
                 case .decrement: onSeek(bounded(playhead - 1, to: source.duration))
                 case .increment: onSeek(bounded(playhead + 1, to: source.duration))
@@ -511,20 +538,33 @@ struct SourceWorkspace: View {
                                 onRemove: { model.removeSourceMarker($0, from: source.id) })
             }
             .overlay(alignment: .topLeading) {
-                Rectangle().fill(jade)
-                    .frame(width: 1.5, height: height)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(jade).frame(width: 7, height: 5)
-                    }
-                    .offset(x: playhead * scale)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !playingSource)) { _ in
+                    let playhead = bounded(cursor(), to: source.duration)
+                    Rectangle().fill(jade)
+                        .frame(width: 1.5, height: height)
+                        .overlay(alignment: .top) {
+                            Rectangle().fill(jade).frame(width: 7, height: 5)
+                        }
+                        .offset(x: playhead * scale)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
+            .overlay(alignment: .topLeading) {
+                if showBeatGridControls, firstBeat.isFinite {
+                    calibrationLine(for: source, at: firstBeat, scale: scale, height: height)
+                }
+            }
+            .coordinateSpace(name: "source-waveform")
             .timelineWheelZoom(
                 scale: Binding(get: { scale }, set: { zoom = $0 }),
                 limits: limits,
                 focus: viewportFocus,
                 documentWidth: { max(viewport.width, source.duration * $0 + 92) },
+                onZoom: {
+                    wheelFocus = $0
+                    focusPending = false
+                },
                 onViewportChange: { range in
                     guard model.sourceID == source.id else { return }
                     let reportedScale = range.pointsPerSecond
@@ -532,6 +572,10 @@ struct SourceWorkspace: View {
                     let report = SourceWaveformViewport(source: source.id, documentStart: range.start * reportedScale,
                                                         width: range.duration * reportedScale, scale: reportedScale)
                     measuredViewport = report
+                    if let wheelFocus, wheelFocus.scale == reportedScale {
+                        let expected = wheelFocus.offset(at: reportedScale, viewportWidth: report.width, documentWidth: width)
+                        if abs(report.documentStart - expected) <= 2 { self.wheelFocus = nil }
+                    }
                     if reportedScale == scale, focusPending, let focus = viewportFocus {
                         let expected = focus.offset(at: scale, viewportWidth: report.width, documentWidth: width)
                         if abs(report.documentStart - expected) <= 2 { focusPending = false }
@@ -543,7 +587,7 @@ struct SourceWorkspace: View {
         .help("點波形移動播放頭。用滑鼠滾輪或觸控板捏合縮放。")
     }
 
-    private func waveformTile(for source: SourceMedia, offset: Double, width: Double, height: Double,
+    private func waveformTile(for source: SourceMedia, firstBeat: Double, offset: Double, width: Double, height: Double,
                               scale: Double, sourceWidth: Double) -> some View {
         let activeWidth = max(0, min(width, sourceWidth - offset))
         return VStack(spacing: 0) {
@@ -559,7 +603,7 @@ struct SourceWorkspace: View {
                             .frame(width: activeWidth)
                     }
                     if let bpm = source.bpm {
-                        SourceQuantizationGrid(bpm: bpm, firstBeat: source.firstBeat, sourceStart: offset / scale,
+                        SourceQuantizationGrid(bpm: bpm, firstBeat: firstBeat, sourceStart: offset / scale,
                                                sourceEnd: (offset + activeWidth) / scale, scale: scale,
                                                interval: sourceQuantizationInterval, lineWidth: sourceQuantizationLineWidth)
                             .frame(width: activeWidth)
@@ -574,6 +618,61 @@ struct SourceWorkspace: View {
             .frame(maxHeight: .infinity)
         }
         .frame(width: width, height: height)
+    }
+
+    private func firstBeatInput(for source: SourceMedia) -> Binding<String> {
+        Binding(get: {
+            if let firstBeatDraft, firstBeatDraft.sourceID == source.id { return firstBeatDraft.text }
+            return SourceFirstBeatCalibration.display(source.firstBeat)
+        }, set: {
+            firstBeatDraft = (source.id, $0)
+        })
+    }
+
+    private func calibrationLine(for source: SourceMedia, at time: Double, scale: Double, height: Double) -> some View {
+        let accent = BeatBlocksPalette.accent
+        let x = time * scale
+        return ZStack(alignment: .topLeading) {
+            Rectangle().fill(accent.opacity(0.9))
+                .frame(width: 1.5, height: max(0, height - rulerHeight))
+                .offset(x: x - 0.75, y: rulerHeight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            Image(systemName: "arrow.left.and.right")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(BeatBlocksPalette.onAccent)
+                .frame(width: 22, height: 17)
+                .background(accent, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("source-waveform"))
+                    .updating($draggingFirstBeat) { _, active, _ in active = true }
+                    .onChanged { value in
+                        let origin = firstBeatDragOrigin ?? time
+                        firstBeatDragOrigin = origin
+                        setFirstBeatDraft(origin + value.translation.width / scale, for: source, scale: scale)
+                    }
+                    .onEnded { _ in firstBeatDragOrigin = nil })
+                .onChange(of: draggingFirstBeat) { _, dragging in
+                    if !dragging { firstBeatDragOrigin = nil }
+                }
+                .offset(x: x - 11, y: rulerHeight - 17)
+                .help("左右拖曳校準線，再按套用拍格")
+                .accessibilityLabel("第一拍校準線")
+                .accessibilityValue(sourceTimeLabel(time, scale: scale))
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .decrement: setFirstBeatDraft(time - 0.010, for: source, scale: scale)
+                    case .increment: setFirstBeatDraft(time + 0.010, for: source, scale: scale)
+                    @unknown default: break
+                    }
+                }
+                .disabled(model.busy != nil)
+        }
+    }
+
+    private func setFirstBeatDraft(_ time: Double, for source: SourceMedia, scale: Double) {
+        guard model.sourceID == source.id, model.busy == nil else { return }
+        firstBeatInput(for: source).wrappedValue = SourceFirstBeatCalibration.draft(time, in: source, scale: scale)
     }
 
     private func ruler(offset: Double, width: Double, scale: Double, duration: Double) -> some View {
