@@ -14,7 +14,7 @@ from pathlib import Path, PureWindowsPath
 from stage_stem_runtime import MODELS, ORT_DLLS, PRIVATE_QA_MARKER, sha256, vc_files
 
 ARCHITECTURES = {"x64": 0x8664, "ARM64": 0xAA64}
-EDITIONS = {"PRO": "0.1.2", "Lite": "0.1.4"}
+EDITIONS = {"PRO": "0.1.2", "Lite": "0.1.5"}
 WINDOWS = Path(__file__).resolve().parent
 
 
@@ -37,7 +37,7 @@ def verify_pe(file, architecture, dll=False):
         raise ValueError(f"Wrong PE architecture or module type for {architecture}: {file}")
 
 
-def runtime_check(stem, vst, vsts, architecture, private_qa):
+def stem_check(stem, architecture, private_qa):
     for part, checksum in MODELS.items():
         model = stem / "models" / f"umxhq_{part}.onnx"
         require_file(model)
@@ -47,7 +47,8 @@ def runtime_check(stem, vst, vsts, architecture, private_qa):
     verify_pe(ort, architecture, dll=True)
     if sha256(ort) != ORT_DLLS[architecture.lower()]:
         raise ValueError(f"ONNX Runtime SHA-256 mismatch: {ort}")
-    for name in ("ONNX-Runtime-LICENSE.txt", "ONNX-Runtime-ThirdPartyNotices.txt",
+    verify_pe(stem / "onnxruntime_providers_shared.dll", architecture, dll=True)
+    for name in ("NOTICE.txt", "ONNX-Runtime-LICENSE.txt", "ONNX-Runtime-ThirdPartyNotices.txt", "ONNX-Runtime-Privacy.md",
                  "models/Open-Unmix-MIT-LICENSE.txt", "models/Open-Unmix-ONNX-MIT-LICENSE.txt"):
         require_file(stem / name)
     if private_qa:
@@ -59,6 +60,9 @@ def runtime_check(stem, vst, vsts, architecture, private_qa):
             name = member.name.casefold()
             if name == PRIVATE_QA_MARKER.casefold() or name.startswith(("msvcp", "vcruntime", "vc_redist", "concrt")):
                 raise ValueError(f"Visual C++ redistributable component cannot be included: {member}")
+
+
+def vst_check(vst, vsts, architecture):
     verify_pe(vsts[architecture], architecture)
     if architecture == "ARM64":
         verify_pe(vsts["x64"], "x64")
@@ -115,7 +119,7 @@ def includes(job, files, version, edition, architecture, setup, private_qa=False
     if edition == "Lite":
         config += "!define LITE_EDITION\n"
         write_legacy_lite_cleanup(job)
-    elif not private_qa:
+    if not private_qa:
         config += "!define REQUIRE_VC_RUNTIME\n"
     (job / "package.nsh").write_text(config, encoding="utf-8-sig")
     install = []
@@ -137,17 +141,11 @@ def includes(job, files, version, edition, architecture, setup, private_qa=False
 
 
 def write_legacy_lite_cleanup(job):
-    # Remove only paths shipped in 0.1.2, leaving the user's own plug-ins and files.
-    models = ("Open-Unmix-MIT-LICENSE.txt", "Open-Unmix-ONNX-MIT-LICENSE.txt",
-              *(f"umxhq_{part}.onnx" for part in MODELS))
-    stem = ("NOTICE.txt", "ONNX-Runtime-LICENSE.txt", "ONNX-Runtime-Privacy.md",
-            "ONNX-Runtime-ThirdPartyNotices.txt", "onnxruntime.dll", "onnxruntime_providers_shared.dll")
+    # Remove discontinued bundled VST files from older Lite versions. The included Stem engine is updated in place.
     vst = ("COPYING.MinGW-w64-runtime.txt", "LLVM-LICENSE.txt", "MDA-LICENSE.txt", "NOTICE.txt",
            "Steinberg-VST3-Interfaces-LICENSE.txt", "Steinberg-VST3-SDK-LICENSE.txt")
     plug_in = Path("PlugIns/mda-vst3.vst3/Contents")
     legacy = [Path("BeatBlocksVST3Host.exe"), Path("BeatBlocksVST3Host-x64.exe"),
-              *(Path("StemEngine") / name for name in stem),
-              *(Path("StemEngine/models") / name for name in models),
               *(Path("Third Party/VST3") / name for name in vst),
               *(plug_in / arch / "mda-vst3.vst3" for arch in ("x86_64-win", "arm64-win"))]
     cleanup = [f'Delete "$INSTDIR\\{windows_path(file)}"' for file in legacy]
@@ -166,22 +164,23 @@ def prepare(args, edition, architecture, output):
     name = f"BeatBlocks-Studio-{edition}-Windows-{version}{channel_suffix}-{architecture}"
     app = build / f"BeatBlocks {edition}.exe"
     verify_pe(app, architecture)
+    stem = args.stem_x64_root if architecture == "x64" else args.stem_arm64_root
+    stem_check(stem, architecture, args.private_vc_test)
     if pro:
-        stem = args.stem_x64_root if architecture == "x64" else args.stem_arm64_root
         vst = args.vst_payload / architecture
         vsts = {"x64": args.x64_vst_host or args.x64_build / "BeatBlocksVST3Host.exe",
                 "ARM64": args.arm64_vst_host or args.arm64_build / "BeatBlocksVST3Host.exe"}
-        runtime_check(stem, vst, vsts, architecture, args.private_vc_test)
+        vst_check(vst, vsts, architecture)
 
     job = args.work / f"{edition}-{architecture}"
     payload = job / "payload"
     payload.mkdir(parents=True)
     shutil.copy2(app, payload / app.name)
+    copy_tree(stem, payload / "StemEngine")
     if pro:
         shutil.copy2(vsts[architecture], payload / "BeatBlocksVST3Host.exe")
         if architecture == "ARM64":
             shutil.copy2(vsts["x64"], payload / "BeatBlocksVST3Host-x64.exe")
-        copy_tree(stem, payload / "StemEngine")
         copy_tree(vst / "PlugIns", payload / "PlugIns")
         copy_tree(vst / "Third Party", payload / "Third Party")
     (payload / "Third Party").mkdir(exist_ok=True)
@@ -190,17 +189,17 @@ def prepare(args, edition, architecture, output):
         shutil.copy2(args.nsis_license, payload / "Third Party/NSIS-LICENSE.txt")
     requirements = f"Windows 11 {architecture}。"
     install_type = " 內部測試版，請勿散佈" if args.private_vc_test else (" 預覽版" if pro else "")
-    pro_help = (
-        "安裝包內含離線 Stem 的引擎與模型，以及 VST3 處理程式和 MDA 效果。\n"
-        "若系統尚未安裝 Microsoft Visual C++ 14.44 或更新的執行階段，請先安裝 Microsoft 官方版本。\n"
+    stem_help = (
+        "內含離線 Stem 引擎與四聲部模型。\n"
+        "若系統尚未安裝 Microsoft Visual C++ 14.44 或更新的執行元件，請先安裝 Microsoft 官方版本。\n"
         f"https://aka.ms/vc14/vc_redist.{architecture.lower()}.exe\n"
-        "若要使用第三方 VST3，請另行安裝符合 Windows 及電腦架構的外掛。\n"
-    ) if pro else ""
+    )
+    pro_help = ("包含 VST3 處理程式和 mda 效果。其他 VST3 請另行安裝支援該架構的版本。\n" if pro else "")
     (payload / "開啟說明.txt").write_text(
         f"BeatBlocks Studio {edition}{install_type} {version}\n\n"
         f"{requirements}\n"
         f"安裝後可從「開始」選單開啟。使用免安裝包時請先完整解壓縮，再執行 {app.name}。\n"
-        f"{pro_help}\n製作人 DJ Soung\n", encoding="utf-8-sig"
+        f"{stem_help}{pro_help}\n製作人 DJ Soung\n", encoding="utf-8-sig"
     )
     manifest = {file.as_posix(): sha256(payload / file) for file in files_under(payload)}
     (payload / "package-manifest.json").write_text(json.dumps({
@@ -241,8 +240,8 @@ def main():
     parser.add_argument("--x64-vst-host", type=Path, help="Defaults to BeatBlocksVST3Host.exe in the x64 build.")
     parser.add_argument("--arm64-vst-host", type=Path, help="Defaults to BeatBlocksVST3Host.exe in the ARM64 build.")
     parser.add_argument("--vst-payload", type=Path, help="PRO x64 and ARM64 MDA payloads.")
-    parser.add_argument("--stem-x64-root", type=Path, help="Native x64 PRO StemEngine payload folder.")
-    parser.add_argument("--stem-arm64-root", type=Path, help="Native ARM64 PRO StemEngine payload folder.")
+    parser.add_argument("--stem-x64-root", type=Path, required=True, help="Native x64 StemEngine payload folder.")
+    parser.add_argument("--stem-arm64-root", type=Path, required=True, help="Native ARM64 StemEngine payload folder.")
     parser.add_argument("--json-license", required=True, type=Path)
     parser.add_argument("--nsis-license", type=Path)
     parser.add_argument("--makensis", type=Path, help="Omit to stage installer.nsi for a separate machine.")
@@ -253,8 +252,8 @@ def main():
             int(n) > 65535 for n in args.version.split("."))):
         parser.error("--version must be a MAJOR.MINOR.PATCH Windows version.")
     editions = EDITIONS if args.edition == "all" else (args.edition,)
-    if "PRO" in editions and not all((args.vst_payload, args.stem_x64_root, args.stem_arm64_root)):
-        parser.error("PRO requires --vst-payload, --stem-x64-root and --stem-arm64-root.")
+    if "PRO" in editions and not args.vst_payload:
+        parser.error("PRO requires --vst-payload.")
     if args.makensis:
         args.makensis = args.makensis.resolve(strict=True)
     if args.private_vc_test and args.portable:
