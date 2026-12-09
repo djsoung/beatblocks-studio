@@ -9,6 +9,7 @@ import base64
 import html
 from pathlib import Path
 import plistlib
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -29,6 +30,8 @@ def main():
         info = plistlib.load(stream)
     product = info["CFBundleDisplayName"]
     version = info["CFBundleShortVersionString"]
+    installed_app = shlex.quote(str(Path("/Applications") / app.name))
+    command = "sudo xattr -d com.apple.quarantine " + installed_app
     icon = app / "Contents/Resources/AppIcon.icns"
     source = Path(__file__).resolve().parent
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -47,12 +50,13 @@ def main():
             (source / "FirstLaunchHelp.html").read_text(encoding="utf-8")
             .replace("{{APP}}", html.escape(product))
             .replace("{{VERSION}}", html.escape(version))
+            .replace("{{QUARANTINE_COMMAND}}", html.escape(command))
             .replace("{{ICON}}", base64.b64encode(icon_png.read_bytes()).decode("ascii")),
             encoding="utf-8",
         )
         image = stage / output.name
         build_dmg(str(image), product, settings={
-            "format": "UDZO",
+            "format": "ULMO" if product.endswith(" Lite") else "UDZO",
             "files": [str(app), str(guide)],
             "symlinks": {"Applications": "/Applications"},
             "icon": str(icon),

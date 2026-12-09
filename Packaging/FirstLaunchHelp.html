@@ -44,6 +44,16 @@
     summary { cursor: pointer; font-weight: 650; }
     details p { margin-top: .5rem; }
     .support { margin-top: .5rem; }
+    .terminal-command {
+      margin: .65rem 0;
+      padding: .8rem 1rem;
+      border-radius: .65rem;
+      background: #edf4f6;
+      color: #132536;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
   </style>
 </head>
 <body>
@@ -76,6 +86,17 @@
       <p>這個版本使用本機簽署，尚未經 Apple 公證。請先核對 DMG 的來源。確認後可依 Apple 說明，在「系統設定」的「隱私權與安全性」查看這個 App 的開啟選項。</p>
       <p class="support"><a href="https://support.apple.com/zh-tw/102445">Apple 官方首次開啟說明</a></p>
     </section>
+    <section aria-labelledby="terminal">
+      <h2 id="terminal">用終端機開啟已安裝的 App</h2>
+      <p>確認 DMG 來源後，先把 App 拖到「應用程式」。如果還是無法開啟，在「終端機」貼上下面整行並按 Return。</p>
+      <pre class="terminal-command"><code>{{QUARANTINE_COMMAND}}</code></pre>
+      <p>若顯示密碼提示，輸入 Mac 的管理員密碼。完成後回到「應用程式」，再開啟 {{APP}}。</p>
+    </section>
+    <section aria-labelledby="bundled">
+      <h2 id="bundled">已隨 App 安裝</h2>
+      <p>目前版別的內建功能、離線 Stem 分離與模型、內附效果器、VST3 執行元件和 MP3 匯出工具都在 App 裡，拖曳安裝後即可使用。</p>
+      <p class="support">若要使用 Ozone、RX 或其他自備的 AU／VST3 外掛，請另外安裝該外掛。</p>
+    </section>
     <details lang="en">
       <summary>English instructions</summary>
       <ol>
@@ -83,6 +104,10 @@
         <li>After copying, open {{APP}} from Applications. Then eject the disk image.</li>
       </ol>
       <p>This locally signed build is not notarized. If macOS displays a warning, verify the download source and consult the <a href="https://support.apple.com/en-us/102445">Apple first-launch guide</a>.</p>
+      <p>After verifying the download source and copying the app into Applications, you can also paste this command into Terminal if the app still will not open.</p>
+      <pre class="terminal-command"><code>{{QUARANTINE_COMMAND}}</code></pre>
+      <p>Enter the Mac administrator password if prompted, then open {{APP}} from Applications.</p>
+      <p>Offline stem separation, its model, the included effects, the VST3 host, and MP3 export are bundled. Install any third-party AU or VST3 plug-ins you want to use separately.</p>
       <p>Requires an Apple silicon Mac with macOS 14 or later.</p>
     </details>
   </main>

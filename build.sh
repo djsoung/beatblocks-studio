@@ -10,12 +10,14 @@ case "$edition" in
         bundle_identifier="local.djsoung.beatblocks"
         session_rank="Owner"
         edition_flag="BEATBLOCKS_PRO"
+        optimization=(-O)
         ;;
     lite)
         product="BeatBlocks Studio Lite"
         bundle_identifier="local.djsoung.beatblocks.lite"
         session_rank="Alternate"
         edition_flag="BEATBLOCKS_LITE"
+        optimization=(-Osize -whole-module-optimization -Xlinker -dead_strip)
         ;;
     *)
         printf 'Usage: %s [pro|lite]\n' "$0" >&2
@@ -167,7 +169,7 @@ lame_binary="$bundle/Contents/Helpers/lame"
 mkdir -p "$bundle/Contents/Resources/ThirdParty/LAME"
 /usr/bin/ditto "$lame_source" "$bundle/Contents/Resources/ThirdParty/LAME/$lame_archive"
 
-/usr/bin/swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 \
+/usr/bin/swiftc -swift-version 5 "${optimization[@]}" -target arm64-apple-macosx14.0 \
     -D "$edition_flag" -parse-as-library -module-name BeatBlocks "$root"/Sources/*.swift \
     -o "$bundle/Contents/MacOS/BeatBlocks"
 
@@ -198,8 +200,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>$product</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.10.12</string>
-    <key>CFBundleVersion</key><string>30</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>31</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

@@ -8,7 +8,14 @@ DMG 隨附網頁版使用說明，可以直接從 App 的「輔助說明 → 使
 
 ## 使用方式
 
-下載 [GitHub 發行版](https://github.com/djsoung/beatblocks-studio/releases/latest)的 macOS DMG。打開後，將 App 拖入「應用程式」。發行版目前尚未經 Apple 公證。首次開啟若出現「無法驗證開發者」，核對下載來源後可到「系統設定 → 隱私權與安全性」對這個 App 點「仍要打開」。詳見 [Apple 支援](https://support.apple.com/zh-tw/102445)。
+### 下載
+
+| 平台 | PRO | Lite |
+| --- | --- | --- |
+| macOS 1.0.0（Apple Silicon，macOS 14 以上） | [PRO DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0) | [Lite DMG](https://github.com/djsoung/beatblocks-studio/releases/tag/v1.0.0-lite) |
+| Windows 0.1.1 預覽（x64／ARM64） | [PRO Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12) | [Lite Windows 預覽](https://github.com/djsoung/beatblocks-studio/releases/tag/v0.10.12-lite) |
+
+打開 DMG，將 App 拖入「應用程式」。Mac 版以本機簽署，尚未取得 Apple 公證。核對下載來源後，請開啟 DMG 內的「首次開啟助手」查看步驟。另可參考 [Apple 支援](https://support.apple.com/zh-tw/102445)。內附的 Stem 模型採 CC BY-NC-SA 4.0 授權，限非商業使用。
 
 1. 在 Apple Silicon Mac（macOS 14 以上）安裝並開啟「BeatBlocks Studio PRO.app」。
 2. 左上「匯入音檔」可一次選多首。選取清單中的歌曲，左中會顯示它的分析段落，左下會列出可復原的剪輯紀錄。可讀取系統支援的 WAV、MP3、M4A 等格式。
