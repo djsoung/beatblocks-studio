@@ -181,7 +181,7 @@ inline std::int16_t toPCM(float value) noexcept {
 
 } // namespace windowsAudio
 
-inline AudioBuffer decodeAudio(const std::filesystem::path& path) {
+inline AudioBuffer decodeAudioLimited(const std::filesystem::path& path, double maximumSeconds) {
     using namespace windowsAudio;
     MediaFoundation foundation;
     ComObject<IMFSourceReader> reader;
@@ -205,6 +205,7 @@ inline AudioBuffer decodeAudio(const std::filesystem::path& path) {
     audio.sampleRate = format.rate;
     audio.channels = static_cast<std::uint16_t>(std::min<UINT32>(2, format.channels));
     constexpr std::size_t sampleLimit = 1024ull * 1024 * 1024 / sizeof(float);
+    const bool limited = std::isfinite(maximumSeconds) && maximumSeconds > 0;
     for (;;) {
         DWORD flags = 0;
         ComObject<IMFSample> sample;
@@ -228,7 +229,14 @@ inline AudioBuffer decodeAudio(const std::filesystem::path& path) {
             check(sample->ConvertToContiguousBuffer(buffer.put()), "整理解碼後的音訊");
             const LockedBuffer bytes(buffer.get());
             if (bytes.size % format.block != 0) throw std::runtime_error("這個音檔有不完整的取樣資料。");
-            const auto samples = std::size_t(bytes.size / format.block) * audio.channels;
+            auto samples = std::size_t(bytes.size / format.block) * audio.channels;
+            std::size_t previewLimit = sampleLimit;
+            if (limited) {
+                const auto frames = static_cast<std::size_t>(std::clamp(maximumSeconds * audio.sampleRate, 1.,
+                    static_cast<double>(sampleLimit / audio.channels)));
+                previewLimit = frames * audio.channels;
+                samples = std::min(samples, previewLimit - audio.samples.size());
+            }
             if (samples > sampleLimit - audio.samples.size()) {
                 throw std::runtime_error("解碼後的音訊超過 1 GiB。可先分成較短的音檔再匯入。");
             }
@@ -250,11 +258,16 @@ inline AudioBuffer decodeAudio(const std::filesystem::path& path) {
                     audio.samples[output + 1] += value * downmix[channel].second;
                 }
             }
+            if (limited && audio.samples.size() >= previewLimit) break;
         }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
     }
     if (audio.samples.empty()) throw std::runtime_error("這個檔案沒有可播放的音訊。");
     return audio;
+}
+
+inline AudioBuffer decodeAudio(const std::filesystem::path& path) {
+    return decodeAudioLimited(path, 0);
 }
 
 // Keep the PCM and the WinMM header valid until the device returns the buffer.

@@ -7,8 +7,8 @@
 #endif
 
 1 VERSIONINFO
- FILEVERSION 0,1,1,0
- PRODUCTVERSION 0,1,1,0
+ FILEVERSION 0,1,2,0
+ PRODUCTVERSION 0,1,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0L
  FILEOS 0x40004L
@@ -20,9 +20,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "DJ Soung\0"
       VALUE "FileDescription", "BeatBlocks Studio for Windows\0"
-      VALUE "FileVersion", "0.1.1\0"
+      VALUE "FileVersion", "0.1.2\0"
       VALUE "ProductName", BEATBLOCKS_PRODUCT_NAME
-      VALUE "ProductVersion", "0.1.1 Preview\0"
+      VALUE "ProductVersion", "0.1.2 Preview\0"
     END
   END
   BLOCK "VarFileInfo"
