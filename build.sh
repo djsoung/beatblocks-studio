@@ -10,8 +10,8 @@ case "$edition" in
         bundle_identifier="local.djsoung.beatblocks"
         session_rank="Owner"
         edition_flag="BEATBLOCKS_PRO"
-        version="1.0.5"
-        build_number="36"
+        version="1.0.6"
+        build_number="37"
         optimization=(-O)
         ;;
     lite)
