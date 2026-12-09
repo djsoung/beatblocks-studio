@@ -1,0 +1,1166 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <objbase.h>
+#include <windowsx.h>
+
+#include "session.hpp"
+#include "timeline.hpp"
+#include "windows_audio.hpp"
+
+#include <chrono>
+#include <cwchar>
+#include <future>
+#include <iomanip>
+#include <sstream>
+
+namespace {
+using namespace bb;
+namespace ui = bb::ui;
+constexpr COLORREF background = RGB(22, 26, 31);
+constexpr COLORREF panel = RGB(28, 34, 41);
+constexpr COLORREF textColor = RGB(227, 237, 242);
+constexpr COLORREF mutedColor = RGB(155, 172, 185);
+constexpr COLORREF lime = RGB(185, 239, 124);
+constexpr int toolbarHeight = 55, footerHeight = 39, sidebarWidth = 200, inspectorWidth = 205;
+
+enum Command { New = 100, Open, Import, Save, SaveAs, Export, Quit, Undo, Redo, Remove, Copy, Paste,
+               Pointer, Razor, Magnet, BeatGrid, Play, Stop, ZoomIn, ZoomOut, Fit, AddTrack, Apply,
+               SourceMode, MultiMode, Loop, About, Mute, Solo };
+enum class Drag { None, Move, TrimIn, TrimOut, FadeIn, FadeOut };
+
+std::wstring wide(const std::string& text) {
+    if (text.empty()) return {};
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (!length) return L"無法顯示文字";
+    std::wstring result(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), length);
+    return result;
+}
+
+std::string uniqueID() {
+    GUID guid{};
+    if (FAILED(CoCreateGuid(&guid))) throw std::runtime_error("Could not generate a project identifier.");
+    wchar_t text[40]{};
+    StringFromGUID2(guid, text, 40);
+    std::wstring uuid(text + 1, 36);
+    return {uuid.begin(), uuid.end()};
+}
+
+std::wstring formatted(double value, int precision = 2) {
+    std::wostringstream out;
+    out << std::fixed << std::setprecision(precision) << value;
+    return out.str();
+}
+
+std::wstring timeLabel(double seconds) {
+    const auto ms = static_cast<long long>(std::max(0., seconds) * 1000);
+    wchar_t result[48]{};
+    std::swprintf(result, 48, L"%lld:%02lld.%03lld", ms / 60000, (ms / 1000) % 60, ms % 1000);
+    return result;
+}
+
+fs::path dialog(HWND owner, const wchar_t* filter, bool save = false, const wchar_t* extension = nullptr) {
+    std::vector<wchar_t> path(32768);
+    OPENFILENAMEW files{};
+    files.lStructSize = sizeof(files);
+    files.hwndOwner = owner;
+    files.lpstrFile = path.data();
+    files.nMaxFile = static_cast<DWORD>(path.size());
+    files.lpstrFilter = filter;
+    files.lpstrDefExt = extension;
+    files.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
+        (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (!(save ? GetSaveFileNameW(&files) : GetOpenFileNameW(&files))) return {};
+    return fs::path(path.data());
+}
+
+void writeSession(Session& session, const fs::path& document) {
+    Json contents = session.data;
+    const auto folder = document.parent_path();
+    fs::create_directories(folder / "Backup");
+    fs::create_directories(folder / "Conformed Files");
+    fs::create_directories(folder / "Imported Files");
+    fs::create_directories(folder / "Merged Files");
+    std::vector<std::pair<Asset*, fs::path>> savedAssets;
+    for (auto& song : contents["sources"]) {
+        const auto item = session.assets.find(value(song, "id"));
+        auto* asset = item == session.assets.end() ? nullptr : item->second.get();
+        if (!asset || !fs::is_regular_file(asset->file))
+            throw std::runtime_error("找不到原始音檔，無法建立可搬移的 Session。");
+        const auto id = value(song, "id");
+        if (id.empty() || id.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos)
+            throw std::runtime_error("Invalid media identifier.");
+        const auto relative = fs::path("Conformed Files") / id / asset->file.filename();
+        auto target = folder / relative;
+        fs::create_directories(target.parent_path());
+        if (fs::exists(target) && !fs::equivalent(target, asset->file)) {
+            auto name = fs::u8path(uniqueID() + "-");
+            name += target.filename();
+            target = target.parent_path() / name;
+        }
+        if (!fs::exists(target)) fs::copy_file(asset->file, target);
+        song["path"] = target.lexically_relative(folder).generic_u8string();
+        savedAssets.emplace_back(asset, target);
+        if (!session.origin.empty() && has(song, "stemPaths") && song["stemPaths"].is_object()) {
+            for (auto& stem : song["stemPaths"]) {
+                if (!stem.is_string()) continue;
+                const auto original = resolveMedia(session.origin, stem.get<std::string>());
+                if (original.empty() || !fs::is_regular_file(original)) continue;
+                auto destination = target.parent_path() / original.filename();
+                if (fs::exists(destination) && !fs::equivalent(destination, original)) {
+                    auto name = fs::u8path(uniqueID() + "-");
+                    name += original.filename();
+                    destination = target.parent_path() / name;
+                }
+                if (!fs::exists(destination)) fs::copy_file(original, destination);
+                stem = destination.lexically_relative(folder).generic_u8string();
+            }
+        }
+    }
+    contents["mediaStorage"] = "copyInProject";
+    const auto temp = folder / fs::u8path(uniqueID() + ".tmp");
+    try {
+        const auto marker = folder / ".beatblocks-project";
+        if (!fs::exists(marker)) {
+            std::ofstream layout(marker, std::ios::binary);
+            layout << "BeatBlocks project layout 1\n";
+            layout.close();
+            if (!layout) throw std::runtime_error("無法建立專案資料夾。");
+        }
+        std::ofstream output(temp, std::ios::binary);
+        output << contents.dump(2);
+        output.close();
+        if (!output) throw std::runtime_error("無法寫入 Session。");
+        if (fs::is_regular_file(document)) fs::copy_file(document, folder / "Backup" /
+            (document.stem().wstring() + L"-previous.beatblocks"), fs::copy_options::overwrite_existing);
+        if (!MoveFileExW(temp.c_str(), document.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("無法更新 Session。請檢查儲存位置。");
+        for (auto& saved : savedAssets) saved.first->file = std::move(saved.second);
+        session.data = std::move(contents);
+        session.origin = document;
+    } catch (...) {
+        std::error_code error;
+        fs::remove(temp, error);
+        throw;
+    }
+}
+
+struct App {
+    HWND window{};
+    HFONT regular{};
+    HFONT heading{};
+    HBRUSH editBackground{};
+    std::vector<std::pair<int, HWND>> buttons;
+    std::vector<HWND> controls;
+    Session session;
+    fs::path document;
+    std::vector<Json> undo, redo;
+    Json clipboard;
+    std::string selection, songId;
+    size_t lane = 0;
+    bool dirty = false, razor = false, magnet = true, grid = false, sourceMode = false, loop = false;
+    double scale = 80, scroll = 0, playhead = 0;
+    int topTrack = 0;
+    std::wstring status = L"拖入音檔，或按 Ctrl+I 匯入";
+    Drag drag = Drag::None;
+    Json originalClip;
+    POINT dragOrigin{};
+    bool wasDragged = false;
+    std::optional<SnapPoint> guide;
+    SoundPlayer player;
+    std::optional<AudioBuffer> mix;
+    std::future<AudioBuffer> pending;
+    bool playWhenReady = false;
+    unsigned renderRevision = 0, pendingRevision = 0;
+
+    ~App() {
+        if (regular) DeleteObject(regular);
+        if (heading) DeleteObject(heading);
+        if (editBackground) DeleteObject(editBackground);
+    }
+
+    void paintRect(HDC dc, RECT bounds, COLORREF color) const {
+        HBRUSH brush = CreateSolidBrush(color);
+        FillRect(dc, &bounds, brush);
+        DeleteObject(brush);
+    }
+
+    void label(HDC dc, RECT rect, const std::wstring& string, COLORREF color = textColor,
+               bool title = false, UINT align = DT_LEFT) const {
+        HGDIOBJ original = SelectObject(dc, title ? heading : regular);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        DrawTextW(dc, string.c_str(), static_cast<int>(string.size()), &rect,
+                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align);
+        SelectObject(dc, original);
+    }
+
+    void invalidate() { InvalidateRect(window, nullptr, FALSE); }
+
+    void create() {
+        regular = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        heading = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        editBackground = CreateSolidBrush(RGB(41, 48, 55));
+        for (const auto& pair : std::vector<std::pair<int, const wchar_t*>>{
+                {Import,L"匯入"}, {Open,L"開啟"}, {Save,L"儲存"}, {SourceMode,L"單曲"},
+                {MultiMode,L"多軌"}, {Pointer,L"指標 V"}, {Razor,L"切刀 R"}, {Magnet,L"磁鐵 S"},
+                {BeatGrid,L"拍格"}, {AddTrack,L"＋音軌"}, {Play,L"播放"}, {Stop,L"停止"},
+                {Loop,L"循環 L"}, {Export,L"輸出 WAV"}, {ZoomOut,L"−"}, {ZoomIn,L"＋"}, {Fit,L"全覽"},
+                {Apply,L"套用"}, {Mute,L"靜音"}, {Solo,L"Solo"}}) {
+            auto control = CreateWindowExW(0, L"BUTTON", pair.second, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(pair.first)), GetModuleHandleW(nullptr), nullptr);
+            buttons.emplace_back(pair.first, control);
+        }
+        for (int index = 0; index < 8; ++index) {
+            auto field = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
+                0, 0, 0, 0, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(field, WM_SETFONT, reinterpret_cast<WPARAM>(regular), FALSE);
+            SendMessageW(field, EM_SETLIMITTEXT, 30, 0);
+            controls.push_back(field);
+        }
+        DragAcceptFiles(window, TRUE);
+        SetTimer(window, 1, 16, nullptr);
+        fresh();
+    }
+
+    void layout() const {
+        RECT area{};
+        GetClientRect(window, &area);
+        int x = 12;
+        for (const auto& button : buttons) {
+            const int id = button.first;
+            int width = id == Export ? 91 : 59;
+            const bool inspector = id == Apply || id == Mute || id == Solo;
+            const bool footer = id == ZoomIn || id == ZoomOut || id == Fit;
+            if (inspector) {
+                MoveWindow(button.second, area.right - inspectorWidth + 12 + (id == Mute ? 0 : id == Solo ? 89 : 0),
+                    toolbarHeight + (id == Apply ? 320 : 353), id == Apply ? 181 : 80, 28, TRUE);
+            } else if (footer) {
+                MoveWindow(button.second, area.right - 157 + (id == ZoomOut ? 0 : id == ZoomIn ? 43 : 86),
+                    area.bottom - 32, id == Fit ? 57 : 38, 25, TRUE);
+            } else {
+                MoveWindow(button.second, x, 10, width, 34, TRUE);
+                x += width + 5 + (id == Save || id == MultiMode || id == BeatGrid ? 13 : 0);
+            }
+        }
+        for (size_t i = 0; i < controls.size(); ++i)
+            MoveWindow(controls[i], area.right - 97, toolbarHeight + 59 + static_cast<int>(i) * 31, 85, 25, TRUE);
+    }
+
+    std::wstring caption() const { return document.empty() ? L"未命名 Session" : document.stem().wstring(); }
+
+    void refresh() {
+        const auto title = L"BeatBlocks Studio Windows 預覽版  •  " + caption() + (dirty ? L" *" : L"");
+        SetWindowTextW(window, title.c_str());
+        const auto* clip = selected();
+        const Json* song = session.source(songId);
+        const auto& track = session.tracks()[std::min(lane, session.tracks().size() - 1)];
+        std::vector<std::wstring> fields = {
+            song && has(*song, "bpm") ? formatted(number(*song, "bpm"), 3) : L"",
+            song ? formatted(number(*song, "firstBeat"), 3) : L"",
+            clip ? formatted(number(*clip, "fadeIn"), 3) : L"",
+            clip ? formatted(number(*clip, "fadeOut"), 3) : L"",
+            clip ? formatted(number(*clip, "gainDB"), 1) : L"",
+            clip ? formatted(rate(*clip) * 100, 1) : L"",
+            formatted(number(track, "volume", 1) * 100, 1),
+            formatted(number(session.data, "masterVolume", 1) * 100, 1)
+        };
+        if (clip && !sourceMode) {
+            if (const auto* clipSong = session.source(value(*clip, "source"))) {
+                fields[0] = has(*clipSong, "bpm") ? formatted(number(*clipSong, "bpm"), 3) : L"";
+                fields[1] = formatted(number(*clipSong, "firstBeat"), 3);
+            }
+        }
+        for (size_t i = 0; i < controls.size(); ++i) {
+            SetWindowTextW(controls[i], fields[i].c_str());
+            EnableWindow(controls[i], i < 2 ? song != nullptr : (i >= 6 || (clip && !sourceMode)));
+        }
+        for (const auto& button : buttons) InvalidateRect(button.second, nullptr, FALSE);
+        invalidate();
+    }
+
+    void fresh() {
+        session = Session{};
+        session.tracks().push_back(newTrack(uniqueID(), "編舞音軌"));
+        session.tracks().push_back(newTrack(uniqueID(), "音軌 2"));
+        document.clear(); undo.clear(); redo.clear();
+        selection.clear(); songId.clear();
+        lane = 0; topTrack = 0; dirty = false;
+        scroll = playhead = 0; scale = 80;
+        resetAudio();
+        refresh();
+    }
+
+    Json* selected() {
+        if (selection.empty()) return nullptr;
+        for (auto& track : session.tracks())
+            for (auto& clip : track["clips"])
+                if (value(clip, "id") == selection) return &clip;
+        return nullptr;
+    }
+
+    void resetAudio() {
+        playWhenReady = false;
+        ++renderRevision;
+        player.clear();
+        mix.reset();
+    }
+
+    void edit() {
+        undo.push_back(session.data);
+        if (undo.size() > 40) undo.erase(undo.begin());
+        redo.clear();
+        dirty = true;
+        resetAudio();
+    }
+
+    void history(bool forward) {
+        auto& from = forward ? redo : undo;
+        auto& to = forward ? undo : redo;
+        if (from.empty()) return;
+        to.push_back(session.data);
+        session.data = std::move(from.back());
+        from.pop_back();
+        lane = std::min(lane, session.tracks().size() - 1);
+        if (!session.source(songId))
+            songId = session.data["sources"].empty() ? std::string{} : value(session.data["sources"].front(), "id");
+        resetAudio();
+        dirty = true;
+        refresh();
+    }
+
+    ui::TimelineView view() {
+        RECT area{};
+        GetClientRect(window, &area);
+        ui::TimelineView result;
+        result.bounds = {sidebarWidth, toolbarHeight, std::max<long>(sidebarWidth + 1, area.right - inspectorWidth),
+                         std::max<long>(toolbarHeight + 1, area.bottom - footerHeight)};
+        result.start = scroll; result.scale = scale; result.playhead = playhead;
+        result.firstTrack = sourceMode ? 0 : topTrack;
+        if (guide) { result.guide = guide->time; result.guideSnapped = guide->snapped; }
+        const auto* ref = selected();
+        const auto* song = session.source(ref && !sourceMode ? value(*ref, "source") : songId);
+        if (song) {
+            result.bpm = number(*song, "bpm");
+            result.firstBeat = number(*song, "firstBeat");
+            if (ref && !sourceMode) {
+                result.firstBeat = number(*ref, "position") + (result.firstBeat - number(*ref, "start")) / rate(*ref);
+                result.bpm *= rate(*ref);
+            }
+        } else result.bpm = 0;
+        result.beatGrid = grid && result.bpm > 0;
+
+        auto append = [&](size_t track, size_t index, const Json& clip) {
+            const auto* asset = session.asset(value(clip, "source"));
+            result.clips.push_back({track, index, number(clip, "position"), length(clip), number(clip, "fadeIn"),
+                number(clip, "fadeOut"), wide(value(clip, "title")), asset ? &asset->waveform : nullptr,
+                number(clip, "start"), number(clip, "end"), asset ? asset->audio.duration() : 0,
+                value(clip, "id") == selection && !sourceMode});
+        };
+        if (sourceMode && song) {
+            result.lanes.push_back({L"原音", false, false, 1});
+            append(0, 0, {{"source", songId}, {"title", fs::u8path(value(*song, "path")).stem().u8string()},
+                          {"end", number(*song, "duration")}});
+        } else if (!sourceMode) {
+            for (size_t track = 0; track < session.tracks().size(); ++track) {
+                const auto& item = session.tracks()[track];
+                result.lanes.push_back({wide(value(item, "name")), flag(item, "muted"), flag(item, "solo"),
+                                        number(item, "volume", 1)});
+                size_t index = 0;
+                for (const auto& clip : item.at("clips")) append(track, index++, clip);
+            }
+        }
+        return result;
+    }
+
+    void paint() {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(window, &ps);
+        if (!dc) return;
+        RECT area{};
+        GetClientRect(window, &area);
+        HDC buffer = CreateCompatibleDC(dc);
+        HBITMAP bitmap = CreateCompatibleBitmap(dc, area.right, area.bottom);
+        HGDIOBJ previous = SelectObject(buffer, bitmap);
+        paintRect(buffer, area, background);
+        paintRect(buffer, {0, 0, area.right, toolbarHeight}, panel);
+        paintRect(buffer, {0, toolbarHeight, sidebarWidth, area.bottom - footerHeight}, panel);
+        paintRect(buffer, {area.right - inspectorWidth, toolbarHeight, area.right, area.bottom - footerHeight}, panel);
+        paintRect(buffer, {0, area.bottom - footerHeight, area.right, area.bottom}, panel);
+        label(buffer, {13, toolbarHeight + 8, sidebarWidth - 8, toolbarHeight + 35}, L"音檔", lime, true);
+        int y = toolbarHeight + 41;
+        for (const auto& song : session.data.at("sources")) {
+            if (y + 33 > area.bottom - footerHeight) break;
+            const bool active = value(song, "id") == songId;
+            if (active) paintRect(buffer, {7, y, sidebarWidth - 7, y + 30}, RGB(39, 63, 62));
+            const auto name = fs::u8path(value(song, "path")).stem().wstring();
+            label(buffer, {13, y, 132, y + 30}, name, active ? lime : textColor);
+            const double bpm = number(song, "bpm");
+            if (bpm > 0) label(buffer, {134, y, sidebarWidth - 13, y + 30}, formatted(bpm, 1), mutedColor, false, DT_RIGHT);
+            y += 33;
+        }
+        if (session.data.at("sources").empty())
+            label(buffer, {13, y, sidebarWidth - 9, y + 30}, L"拖入或匯入音檔", mutedColor);
+        ui::drawTimeline(buffer, view());
+        const int right = area.right - inspectorWidth;
+        label(buffer, {right + 12, toolbarHeight + 8, area.right - 12, toolbarHeight + 40},
+              sourceMode ? L"單曲拍格" : L"片段與混音", lime, true);
+        const wchar_t* fields[] = {L"來源 BPM", L"第一拍（秒）", L"淡入（秒）", L"淡出（秒）",
+                                    L"音量（dB）", L"速度（%）", L"音軌（%）", L"總輸出（%）"};
+        for (int i = 0; i < 8; ++i) {
+            int fieldY = toolbarHeight + 59 + 31 * i;
+            label(buffer, {right + 12, fieldY, right + 107, fieldY + 25}, fields[i], mutedColor);
+        }
+        label(buffer, {12, area.bottom - footerHeight, 136, area.bottom}, timeLabel(playhead), lime, true);
+        label(buffer, {142, area.bottom - footerHeight, area.right - 165, area.bottom}, status, mutedColor);
+        BitBlt(dc, 0, 0, area.right, area.bottom, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+        DeleteObject(bitmap);
+        DeleteDC(buffer);
+        EndPaint(window, &ps);
+    }
+
+    void drawButton(const DRAWITEMSTRUCT& item) const {
+        int id = static_cast<int>(item.CtlID);
+        const bool active = (id == Razor && razor) || (id == Pointer && !razor) || (id == Magnet && magnet) ||
+            (id == BeatGrid && grid) || (id == SourceMode && sourceMode) || (id == MultiMode && !sourceMode) ||
+            (id == Loop && loop);
+        const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+        paintRect(item.hDC, item.rcItem, active ? lime : pressed ? RGB(60, 70, 82) : RGB(44, 52, 61));
+        wchar_t title[80]{};
+        GetWindowTextW(item.hwndItem, title, 80);
+        label(item.hDC, item.rcItem, id == Play && player.playing() ? L"暫停" : title,
+              active ? RGB(24, 33, 31) : textColor, false, DT_CENTER);
+        if (item.itemState & ODS_FOCUS) {
+            auto focus = item.rcItem;
+            InflateRect(&focus, -3, -3);
+            DrawFocusRect(item.hDC, &focus);
+        }
+    }
+
+    bool confirmClose() {
+        if (!dirty) return true;
+        const int answer = MessageBoxW(window, L"要儲存目前 Session 的變更嗎？", L"BeatBlocks Studio",
+                                       MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (answer == IDCANCEL) return false;
+        return answer == IDNO || save(false);
+    }
+
+    bool save(bool asNew) {
+        auto path = document;
+        if (asNew || path.empty() || !fs::is_regular_file(path.parent_path() / ".beatblocks-project")) {
+            const auto chosen = dialog(window, L"BeatBlocks Session\0*.beatblocks\0", true, L"beatblocks");
+            if (chosen.empty()) return false;
+            const auto title = chosen.stem().wstring();
+            auto folder = chosen.parent_path() / title;
+            for (int copy = 2; fs::exists(folder); ++copy)
+                folder = chosen.parent_path() / (title + L" " + std::to_wstring(copy));
+            path = folder / (folder.filename().wstring() + L".beatblocks");
+        }
+        writeSession(session, path);
+        document = path;
+        dirty = false;
+        status = L"已儲存 Session 與 Conformed Files";
+        refresh();
+        return true;
+    }
+
+    void importFile(const fs::path& file, size_t targetLane, double at) {
+        if (session.tracks().size() <= targetLane) return;
+        const auto audio = makeAsset(file, decodeAudio(file));
+        const auto tempo = estimateTempo(audio->audio);
+        if (at < 0 || at + audio->audio.duration() > 3600) throw std::runtime_error("匯入位置超出時間軸範圍。");
+        edit();
+        songId = uniqueID();
+        session.addSource(songId, audio, tempo ? std::optional<double>{tempo->bpm} : std::nullopt,
+                          tempo ? tempo->firstBeat : 0);
+        selection = uniqueID();
+        session.addClip(targetLane, songId, selection, at);
+        lane = targetLane;
+        status = tempo ? L"已加入音檔  •  " + formatted(tempo->bpm, 2) + L" BPM" : L"已加入音檔  •  可以手動輸入 BPM";
+        refresh();
+    }
+
+    void open() {
+        const auto file = dialog(window, L"BeatBlocks Session\0*.beatblocks\0");
+        if (file.empty() || !confirmClose()) return;
+        auto loaded = Session::open(file, decodeAudio);
+        resetAudio();
+        session = std::move(loaded);
+        document = file;
+        undo.clear(); redo.clear(); selection.clear(); clipReset();
+        songId = session.data["sources"].empty() ? std::string{} : value(session.data["sources"].front(), "id");
+        dirty = false;
+        status = session.hasUnsupportedMix() ? L"已開啟。此專案有 Windows 預覽版尚未套用的音效" : L"已開啟 Session";
+        refresh();
+    }
+
+    void clipReset() {
+        lane = 0; topTrack = 0; sourceMode = false;
+        playhead = scroll = 0; scale = 80; guide.reset();
+    }
+
+    void output() {
+        if (session.duration() <= 0) return;
+        if (session.hasUnsupportedMix() && MessageBoxW(window,
+            L"此 Session 含目前 Windows 版尚未套用的外掛、效果、Stem 或鎖音高。要輸出可處理的混音嗎？",
+            L"輸出總混音", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+        auto file = dialog(window, L"WAV 音檔\0*.wav\0", true, L"wav");
+        if (file.empty()) return;
+        writeWav(file, session.mix());
+        status = L"已輸出 WAV  •  " + file.filename().wstring();
+        invalidate();
+    }
+
+    void transport() {
+        if (player.playing()) {
+            player.pause();
+            playhead = player.position();
+        } else if (player.paused()) {
+            player.resume();
+        } else if (sourceMode) {
+            if (auto* media = session.asset(songId)) {
+                if (playhead >= media->audio.duration() - .001) playhead = 0;
+                player.start(media->audio, playhead);
+            }
+        } else if (mix) {
+            if (playhead >= mix->duration() - .001) playhead = 0;
+            player.start(*mix, playhead);
+        } else if (pending.valid()) {
+            playWhenReady = !playWhenReady;
+        } else if (session.duration() > 0) {
+            playWhenReady = true;
+            pendingRevision = renderRevision;
+            pending = std::async(std::launch::async, [project = session] { return project.mix(); });
+        }
+        status = player.playing() ? L"播放中" : playWhenReady && pending.valid() ? L"正在準備多軌播放…" : L"已暫停";
+        for (const auto& button : buttons)
+            if (button.first == Play) InvalidateRect(button.second, nullptr, FALSE);
+        invalidate();
+    }
+
+    void tick() {
+        if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const bool current = pendingRevision == renderRevision;
+            try {
+                auto rendered = pending.get();
+                if (playWhenReady && current && !sourceMode) mix = std::move(rendered);
+            } catch (...) {
+                if (playWhenReady && current) {
+                    playWhenReady = false;
+                    throw;
+                }
+            }
+            if (playWhenReady && !sourceMode) {
+                playWhenReady = false;
+                transport();
+            }
+        }
+        const double before = playhead;
+        if (player.playing()) playhead = player.position();
+        else if (player.duration() > 0 && !player.paused() && before > 0) {
+            const auto end = player.duration();
+            player.clear();
+            playhead = end;
+            if (loop) {
+                playhead = 0;
+                transport();
+            } else {
+                for (const auto& button : buttons)
+                    if (button.first == Play) InvalidateRect(button.second, nullptr, FALSE);
+            }
+        }
+        if (before != playhead) invalidate();
+    }
+
+    void setPosition(double time) {
+        const double end = sourceMode && session.asset(songId) ? session.asset(songId)->audio.duration() : session.duration();
+        playhead = std::clamp(time, 0., std::max(0., end));
+        if (player.playing() || player.paused()) player.seek(playhead);
+        invalidate();
+    }
+
+    void zoom(double factor, double focus, int pointerX) {
+        const auto geometry = view();
+        const double x = pointerX - geometry.bounds.left - ui::laneHeader;
+        scale = std::clamp(scale * factor, 2., 24000.);
+        scroll = std::clamp(focus - x / scale, 0., 3600.);
+        guide.reset();
+        invalidate();
+    }
+
+    void fit() {
+        const auto geometry = view();
+        double end = sourceMode && session.asset(songId) ? session.asset(songId)->audio.duration() : session.duration();
+        scale = std::clamp((geometry.bounds.right - geometry.bounds.left - ui::laneHeader - 18) /
+                           std::max(1., end), 2., 24000.);
+        scroll = 0;
+        invalidate();
+    }
+
+    bool option() const { return GetKeyState(VK_MENU) < 0; }
+
+    SnapPoint target(const ui::TimelineView& timeline, const Json& clip, double time, double low, double high) const {
+        if (!magnet || option()) return {time, false};
+        double bpm = timeline.bpm;
+        double origin = timeline.firstBeat;
+        if (const auto* song = session.source(value(clip, "source"))) {
+            bpm = number(*song, "bpm") * rate(clip);
+            origin = number(clip, "position") + (number(*song, "firstBeat") - number(clip, "start")) / rate(clip);
+        }
+        return bb::snap(session, time, 8 / timeline.scale, low, high, value(clip, "id"), bpm, origin, grid);
+    }
+
+    std::optional<ui::ClipView> hit(const ui::TimelineView& timeline, POINT point) const {
+        if (point.x < timeline.bounds.left + ui::laneHeader || !PtInRect(&timeline.bounds, point)) return {};
+        for (auto it = timeline.clips.rbegin(); it != timeline.clips.rend(); ++it) {
+            auto rect = ui::clipRect(timeline, *it);
+            if (PtInRect(&rect, point)) return *it;
+        }
+        return {};
+    }
+
+    std::optional<SnapPoint> razorCut(const ui::TimelineView& timeline, const Json& clip, double time) const {
+        const double start = number(clip, "position") + .020 / rate(clip);
+        const double end = finish(clip) - .020 / rate(clip);
+        if (start > end) return {};
+        auto cut = target(timeline, clip, time, start, end);
+        if (cut.time < start || cut.time > end) return {};
+        return cut;
+    }
+
+    void split(size_t track, size_t index, double time) {
+        const auto& clip = session.tracks()[track]["clips"][index];
+        const auto sourceTime = number(clip, "start") + (time - number(clip, "position")) * rate(clip);
+        if (sourceTime < number(clip, "start") + .020 - 1e-9 || sourceTime > number(clip, "end") - .020 + 1e-9) return;
+        Json right = clip;
+        right["start"] = sourceTime; right["position"] = time; right["fadeIn"] = 0;
+        right["transition"] = 0; right.erase("crossfadeFrom"); right.erase("crossfadeWidth");
+        right.erase("analyzedRange");
+        selection = uniqueID();
+        right["id"] = selection;
+        edit();
+        auto& clips = session.tracks()[track]["clips"];
+        clips[index]["end"] = sourceTime; clips[index]["fadeOut"] = 0;
+        for (const char* key : {"outPreset", "outEffectEnabled", "outEffectRoute", "outEffectStrength",
+                                "fadeOutBend", "analyzedRange"})
+            clips[index].erase(key);
+        clips.insert(clips.begin() + static_cast<ptrdiff_t>(index + 1), std::move(right));
+        lane = track;
+        songId = value(clips[index], "source");
+        status = L"已分割片段";
+        guide.reset();
+        refresh();
+    }
+
+    void mouseDown(POINT point, bool twice) {
+        SetFocus(window);
+        const int row = (point.y - toolbarHeight - 41) / 33;
+        if (point.x < sidebarWidth && point.y >= toolbarHeight + 41 && row >= 0 &&
+            static_cast<size_t>(row) < session.data["sources"].size()) {
+            const auto next = value(session.data["sources"][row], "id");
+            if (sourceMode && next != songId) { resetAudio(); playhead = scroll = 0; }
+            songId = next;
+            if (twice) { resetAudio(); sourceMode = true; playhead = scroll = 0; transport(); }
+            refresh();
+            return;
+        }
+        const auto timeline = view();
+        if (!PtInRect(&timeline.bounds, point)) return;
+        if (point.y < timeline.bounds.top + ui::rulerHeight && point.x >= timeline.bounds.left + ui::laneHeader) {
+            setPosition(ui::timeAt(timeline, point.x));
+            return;
+        }
+        if (!sourceMode && point.y >= timeline.bounds.top + ui::rulerHeight) {
+            const int localY = point.y - timeline.bounds.top - ui::rulerHeight;
+            const auto candidate = static_cast<size_t>(topTrack + localY / ui::laneHeight);
+            if (candidate < session.tracks().size()) {
+                lane = candidate;
+                const int x = point.x - timeline.bounds.left;
+                if (x < ui::laneHeader) {
+                    if (localY % ui::laneHeight >= 43 && localY % ui::laneHeight <= 65) {
+                        if (x >= 14 && x <= 43) command(Mute);
+                        if (x >= 49 && x <= 78) command(Solo);
+                    }
+                    refresh();
+                    return;
+                }
+            }
+        }
+        const auto found = hit(timeline, point);
+        if (!found || sourceMode) {
+            if (!sourceMode && !razor) selection.clear();
+            if (!razor || sourceMode) setPosition(ui::timeAt(timeline, point.x));
+            refresh();
+            return;
+        }
+        auto& clip = session.tracks()[found->track]["clips"][found->index];
+        if (razor) {
+            if (auto cut = razorCut(timeline, clip, ui::timeAt(timeline, point.x)))
+                split(found->track, found->index, cut->time);
+            return;
+        }
+        selection = value(clip, "id"); songId = value(clip, "source");
+        lane = found->track;
+        originalClip = clip;
+        dragOrigin = point;
+        wasDragged = false;
+        drag = Drag::Move;
+        const auto rect = ui::clipRect(timeline, *found);
+        if (rect.right - rect.left > 18) {
+            if (point.x - rect.left <= 8) drag = point.y - rect.top < 18 ? Drag::FadeIn : Drag::TrimIn;
+            if (rect.right - point.x <= 8) drag = point.y - rect.top < 18 ? Drag::FadeOut : Drag::TrimOut;
+        }
+        SetCapture(window);
+        refresh();
+    }
+
+    void mouseMove(POINT point) {
+        if (drag == Drag::None) {
+            std::optional<SnapPoint> next;
+            if (razor && !sourceMode) {
+                const auto timeline = view();
+                if (auto found = hit(timeline, point)) next = razorCut(
+                    timeline, session.tracks()[found->track]["clips"][found->index], ui::timeAt(timeline, point.x));
+            }
+            if (next.has_value() != guide.has_value() ||
+                (next && guide && (next->time != guide->time || next->snapped != guide->snapped))) {
+                guide = next;
+                invalidate();
+            }
+            TRACKMOUSEEVENT watch{sizeof(watch), TME_LEAVE, window, 0};
+            TrackMouseEvent(&watch);
+            SetCursor(LoadCursorW(nullptr, razor && !sourceMode && next ? IDC_CROSS : IDC_ARROW));
+            return;
+        }
+        auto* clip = selected();
+        if (!clip || (!wasDragged && std::abs(point.x - dragOrigin.x) < 3 &&
+                       std::abs(point.y - dragOrigin.y) < 3)) return;
+        if (!wasDragged) { edit(); wasDragged = true; }
+        const auto timeline = view();
+        const double delta = (point.x - dragOrigin.x) / scale;
+        const double start = number(originalClip, "position");
+        const double end = finish(originalClip), speed = rate(originalClip);
+        const double mediaStart = number(originalClip, "start");
+        const auto* asset = session.asset(value(originalClip, "source"));
+        guide.reset();
+        if (!asset) return;
+        if (drag == Drag::Move) {
+            const double maximum = std::max(0., 3600 - length(originalClip));
+            auto cut = target(timeline, originalClip, std::clamp(start + delta, 0., maximum), 0., maximum);
+            (*clip)["position"] = cut.time;
+            if (cut.snapped) guide = cut;
+        } else if (drag == Drag::TrimIn) {
+            const double lower = std::max(0., start - mediaStart / speed);
+            const double upper = std::max(lower, end - .020 / speed);
+            auto cut = target(timeline, originalClip, std::clamp(start + delta, lower, upper), lower, upper);
+            (*clip)["position"] = cut.time;
+            (*clip)["start"] = std::max(0., mediaStart + (cut.time - start) * speed);
+            if (cut.snapped) guide = cut;
+        } else if (drag == Drag::TrimOut) {
+            const double high = std::min(3600., start + (asset->audio.duration() - mediaStart) / speed);
+            const double low = std::min(high, start + .020 / speed);
+            auto cut = target(timeline, originalClip, std::clamp(end + delta, low, high), low, high);
+            (*clip)["end"] = std::min(asset->audio.duration(), mediaStart + (cut.time - start) * speed);
+            if (cut.snapped) guide = cut;
+        } else {
+            const bool leading = drag == Drag::FadeIn;
+            const auto field = leading ? "fadeIn" : "fadeOut";
+            (*clip)[field] = std::clamp(number(originalClip, field) + (leading ? delta : -delta), 0., length(*clip));
+        }
+        for (const auto* field : {"fadeIn", "fadeOut"}) (*clip)[field] = std::clamp(number(*clip, field), 0., length(*clip));
+        invalidate();
+    }
+
+    void mouseUp(POINT point) {
+        if (drag == Drag::None) return;
+        if (wasDragged && drag == Drag::Move) {
+            const auto timeline = view();
+            const int y = point.y - timeline.bounds.top - ui::rulerHeight;
+            const auto dest = static_cast<size_t>(topTrack + std::max(0, y) / ui::laneHeight);
+            if (y >= 0 && point.y < timeline.bounds.bottom && dest < session.tracks().size() && dest != lane) {
+                auto& clips = session.tracks()[lane]["clips"];
+                auto item = std::find_if(clips.begin(), clips.end(), [&](const Json& clip) {
+                    return value(clip, "id") == selection;
+                });
+                if (item != clips.end()) {
+                    auto moving = std::move(*item);
+                    clips.erase(item);
+                    session.tracks()[dest]["clips"].push_back(std::move(moving));
+                    lane = dest;
+                }
+            }
+        }
+        drag = Drag::None;
+        guide.reset();
+        if (GetCapture() == window) ReleaseCapture();
+        refresh();
+    }
+
+    std::optional<double> input(size_t index) const {
+        if (!IsWindowEnabled(controls[index])) return {};
+        wchar_t contents[40]{};
+        GetWindowTextW(controls[index], contents, 40);
+        if (!contents[0]) return {};
+        wchar_t* end{};
+        const double value = std::wcstod(contents, &end);
+        if (!end || end == contents || *end || !std::isfinite(value)) throw std::runtime_error("請輸入有效數字。");
+        return value;
+    }
+
+    void apply() {
+        std::vector<std::optional<double>> changes;
+        for (size_t i = 0; i < controls.size(); ++i) changes.push_back(input(i));
+        auto* clip = selected();
+        edit();
+        const auto sourceId = !sourceMode && clip ? value(*clip, "source") : songId;
+        for (auto& song : session.data["sources"]) {
+            if (value(song, "id") != sourceId) continue;
+            if (changes[0]) song["bpm"] = std::clamp(*changes[0], 20., 400.);
+            if (changes[1]) song["firstBeat"] = std::clamp(*changes[1], 0., number(song, "duration"));
+        }
+        if (clip && !sourceMode) {
+            if (changes[4]) (*clip)["gainDB"] = std::clamp(*changes[4], -60., 18.);
+            if (changes[5] && std::abs(*changes[5] / 100. - rate(*clip)) > 1e-8) {
+                const double minimum = std::min(2., (number(*clip, "end") - number(*clip, "start")) /
+                    std::max(1., 3600. - number(*clip, "position")));
+                (*clip)["rate"] = std::clamp(*changes[5] / 100., std::max(.5, minimum), 2.);
+                (*clip)["preservePitch"] = false;
+            }
+            if (changes[2]) (*clip)["fadeIn"] = std::clamp(*changes[2], 0., length(*clip));
+            if (changes[3]) (*clip)["fadeOut"] = std::clamp(*changes[3], 0., length(*clip));
+        }
+        if (changes[6]) session.tracks()[lane]["volume"] = std::clamp(*changes[6] / 100, 0., 1.5);
+        if (changes[7]) session.data["masterVolume"] = std::clamp(*changes[7] / 100, 0., 1.5);
+        status = L"已套用";
+        refresh();
+    }
+
+    void command(int id) {
+        switch (id) {
+        case New: if (confirmClose()) fresh(); break;
+        case Open: open(); break;
+        case Import: {
+            const auto path = dialog(window, L"可播放音檔\0*.wav;*.mp3;*.m4a;*.aac;*.flac;*.aif;*.aiff;*.wma\0所有檔案\0*.*\0");
+            if (!path.empty()) importFile(path, lane, session.duration());
+            break;
+        }
+        case Save: save(false); break;
+        case SaveAs: save(true); break;
+        case Export: output(); break;
+        case Quit: PostMessageW(window, WM_CLOSE, 0, 0); break;
+        case Undo: history(false); break;
+        case Redo: history(true); break;
+        case Copy: if (auto* clip = selected()) clipboard = *clip; break;
+        case Paste:
+            if (clipboard.is_object() && session.source(value(clipboard, "source")) && playhead + length(clipboard) <= 3600) {
+                edit();
+                auto copy = clipboard;
+                selection = uniqueID(); copy["id"] = selection; copy["position"] = playhead;
+                copy.erase("crossfadeFrom");
+                session.tracks()[lane]["clips"].push_back(std::move(copy));
+                songId = value(clipboard, "source");
+            }
+            break;
+        case Remove:
+            if (selected() && !sourceMode) {
+                edit();
+                for (auto& track : session.tracks()) {
+                    auto& clips = track["clips"];
+                    const auto found = std::find_if(clips.begin(), clips.end(), [&](const Json& clip) {
+                        return value(clip, "id") == selection;
+                    });
+                    if (found != clips.end()) { clips.erase(found); break; }
+                }
+                selection.clear(); guide.reset();
+            }
+            break;
+        case Pointer: razor = false; guide.reset(); break;
+        case Razor: razor = true; guide.reset(); break;
+        case Magnet: magnet = !magnet; guide.reset(); break;
+        case BeatGrid: grid = !grid; guide.reset(); break;
+        case Play: transport(); return;
+        case Stop: resetAudio(); playhead = 0; status = L"已停止"; break;
+        case Loop: loop = !loop; break;
+        case ZoomIn: case ZoomOut: {
+            const auto timeline = view();
+            const int x = ui::xFor(timeline, playhead);
+            const int anchor = x >= timeline.bounds.left + ui::laneHeader && x < timeline.bounds.right ?
+                x : (timeline.bounds.left + ui::laneHeader + timeline.bounds.right) / 2;
+            zoom(id == ZoomIn ? 1.35 : 1 / 1.35, ui::timeAt(timeline, anchor), anchor);
+            return;
+        }
+        case Fit: fit(); return;
+        case AddTrack:
+            if (session.tracks().size() < 128) {
+                edit();
+                lane = session.tracks().size();
+                session.tracks().push_back(newTrack(uniqueID(), "音軌 " + std::to_string(lane + 1)));
+                const auto geometry = view();
+                const int visible = std::max(1L, (geometry.bounds.bottom - geometry.bounds.top - ui::rulerHeight) / ui::laneHeight);
+                topTrack = std::max(0, static_cast<int>(lane) - visible + 1);
+            }
+            break;
+        case SourceMode: case MultiMode:
+            if (sourceMode != (id == SourceMode)) {
+                resetAudio(); sourceMode = id == SourceMode;
+                playhead = scroll = 0; guide.reset(); fit();
+            }
+            break;
+        case Apply: apply(); break;
+        case Mute: case Solo:
+            if (lane < session.tracks().size()) {
+                edit();
+                auto& track = session.tracks()[lane];
+                const char* field = id == Mute ? "muted" : "solo";
+                track[field] = !flag(track, field);
+            }
+            break;
+        case About: MessageBoxW(window,
+            L"BeatBlocks Studio\nWindows 預覽版 0.1.0\n製作人 DJ Soung\n\nR 切刀   V 指標   S 磁鐵\n空白鍵 播放／暫停   L 循環\nAlt 暫停吸附   滾輪縮放\nShift+滾輪 捲動音軌   Ctrl+滾輪 左右平移",
+            L"關於 BeatBlocks Studio", MB_OK | MB_ICONINFORMATION); break;
+        }
+        refresh();
+    }
+
+    void wheel(WPARAM keys, POINT point) {
+        ScreenToClient(window, &point);
+        const auto timeline = view();
+        if (!PtInRect(&timeline.bounds, point)) return;
+        const double steps = GET_WHEEL_DELTA_WPARAM(keys) / 120.;
+        if (!sourceMode && (GET_KEYSTATE_WPARAM(keys) & MK_SHIFT)) {
+            topTrack = std::clamp(topTrack - static_cast<int>(steps), 0, static_cast<int>(session.tracks().size()) - 1);
+        } else if (GET_KEYSTATE_WPARAM(keys) & MK_CONTROL) {
+            scroll = std::clamp(scroll - steps * 100 / scale, 0., 3600.);
+        } else {
+            const int anchor = std::max<int>(timeline.bounds.left + ui::laneHeader, point.x);
+            zoom(std::pow(1.25, steps), ui::timeAt(timeline, anchor), anchor);
+        }
+        guide.reset();
+        invalidate();
+    }
+};
+
+HMENU mainMenu() {
+    HMENU menu = CreateMenu();
+    auto submenu = [&](const wchar_t* label, const std::vector<std::pair<int, const wchar_t*>>& commands) {
+        HMENU items = CreatePopupMenu();
+        for (const auto& item : commands) AppendMenuW(items, MF_STRING, item.first, item.second);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(items), label);
+    };
+    submenu(L"檔案", {{New,L"新增 Session\tCtrl+N"}, {Open,L"開啟 Session…\tCtrl+O"},
+        {Import,L"匯入音檔…\tCtrl+I"}, {Save,L"儲存\tCtrl+S"}, {SaveAs,L"另存…\tCtrl+Shift+S"},
+        {Export,L"輸出 WAV…"}, {Quit,L"關閉"}});
+    submenu(L"編輯", {{Undo,L"復原\tCtrl+Z"}, {Redo,L"重做\tCtrl+Y"}, {Copy,L"複製片段\tCtrl+C"},
+        {Paste,L"貼到播放頭\tCtrl+V"}, {Remove,L"刪除片段\tDelete"}});
+    submenu(L"說明", {{About,L"關於與快捷鍵"}});
+    return menu;
+}
+
+int keyboard(WPARAM key) {
+    if (GetKeyState(VK_CONTROL) < 0) {
+        switch (key) {
+        case 'N': return New; case 'O': return Open; case 'I': return Import;
+        case 'S': return GetKeyState(VK_SHIFT) < 0 ? SaveAs : Save;
+        case 'Z': return GetKeyState(VK_SHIFT) < 0 ? Redo : Undo; case 'Y': return Redo;
+        case 'C': return Copy; case 'V': return Paste;
+        }
+        return 0;
+    }
+    switch (key) {
+    case 'R': return Razor; case 'V': return Pointer; case 'S': return Magnet; case 'L': return Loop;
+    case VK_SPACE: return Play; case VK_DELETE: return Remove;
+    case VK_OEM_PLUS: case VK_ADD: return ZoomIn; case VK_OEM_MINUS: case VK_SUBTRACT: return ZoomOut;
+    }
+    return 0;
+}
+
+LRESULT CALLBACK dispatch(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        auto* app = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+        app->window = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+    }
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!app) return DefWindowProcW(hwnd, message, wparam, lparam);
+    POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    try {
+        switch (message) {
+        case WM_CREATE: app->create(); return 0;
+        case WM_SIZE: if (wparam != SIZE_MINIMIZED) app->layout(); return 0;
+        case WM_GETMINMAXINFO: {
+            auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+            limits->ptMinTrackSize = {1040, 540};
+            return 0;
+        }
+        case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: {
+            auto dc = reinterpret_cast<HDC>(wparam);
+            SetTextColor(dc, textColor); SetBkColor(dc, RGB(41, 48, 55));
+            return reinterpret_cast<LRESULT>(app->editBackground);
+        }
+        case WM_DRAWITEM: app->drawButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam)); return TRUE;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: app->paint(); return 0;
+        case WM_TIMER: app->tick(); return 0;
+        case WM_COMMAND:
+            if (LOWORD(wparam) >= New && LOWORD(wparam) <= Solo) {
+                app->command(LOWORD(wparam));
+                if (HIWORD(wparam) == BN_CLICKED && reinterpret_cast<HWND>(lparam) == GetFocus()) SetFocus(hwnd);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: app->mouseDown(point, message == WM_LBUTTONDBLCLK); return 0;
+        case WM_LBUTTONUP: app->mouseUp(point); return 0;
+        case WM_MOUSEMOVE: app->mouseMove(point); return 0;
+        case WM_MOUSELEAVE: if (app->drag == Drag::None) { app->guide.reset(); app->invalidate(); } return 0;
+        case WM_CAPTURECHANGED: app->drag = Drag::None; app->guide.reset(); app->invalidate(); return 0;
+        case WM_MOUSEWHEEL: app->wheel(wparam, point); return 0;
+        case WM_SYSKEYDOWN: case WM_SYSKEYUP:
+            if (wparam == VK_MENU && (app->razor || app->drag != Drag::None)) {
+                POINT cursor{};
+                GetCursorPos(&cursor); ScreenToClient(hwnd, &cursor);
+                app->mouseMove(cursor);
+                return 0;
+            }
+            break;
+        case WM_DROPFILES: {
+            auto handle = reinterpret_cast<HDROP>(wparam);
+            POINT placement{};
+            DragQueryPoint(handle, &placement);
+            std::vector<fs::path> dropped;
+            const auto count = DragQueryFileW(handle, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                const auto size = DragQueryFileW(handle, i, nullptr, 0);
+                std::vector<wchar_t> path(size + 1);
+                if (DragQueryFileW(handle, i, path.data(), size + 1)) dropped.emplace_back(path.data());
+            }
+            DragFinish(handle);
+            auto timeline = app->view();
+            double time = app->session.duration();
+            size_t track = app->lane;
+            if (!app->sourceMode && placement.y >= timeline.bounds.top + ui::rulerHeight &&
+                placement.x >= timeline.bounds.left + ui::laneHeader && PtInRect(&timeline.bounds, placement)) {
+                track = std::min(app->session.tracks().size() - 1, static_cast<size_t>(app->topTrack +
+                    (placement.y - timeline.bounds.top - ui::rulerHeight) / ui::laneHeight));
+                time = std::max(0., ui::timeAt(timeline, placement.x));
+            }
+            for (const auto& path : dropped) {
+                app->importFile(path, track, time);
+                if (const auto* clip = app->selected()) time = finish(*clip);
+            }
+            return 0;
+        }
+        case WM_CLOSE: if (app->confirmClose()) DestroyWindow(hwnd); return 0;
+        case WM_DESTROY: KillTimer(hwnd, 1); app->player.clear(); PostQuitMessage(0); return 0;
+        }
+    } catch (const std::exception& error) {
+        MessageBoxW(hwnd, wide(error.what()).c_str(), L"BeatBlocks Studio", MB_ICONERROR | MB_OK);
+        return message == WM_CREATE ? -1 : 0;
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+bool smoke(App& app, const fs::path& wav, const fs::path& report) {
+    std::ofstream log(report);
+    try {
+        auto check = [](bool condition, const char* message) {
+            if (!condition) throw std::runtime_error(message);
+        };
+        app.importFile(wav, 0, 0);
+        app.importFile(wav, 1, 1.25);
+        const auto originalDuration = app.session.duration();
+        app.command(Fit);
+        const auto geometry = app.view();
+        check(geometry.clips.size() == 2 && !geometry.clips[0].waveform->empty(), "Waveform missing");
+        const int x = ui::xFor(geometry, 1.25) + 3;
+        const LONG y = geometry.bounds.top + ui::rulerHeight + 44;
+        app.playhead = .75;
+        app.command(Razor);
+        app.mouseMove({x,y});
+        check(app.guide && app.guide->snapped && std::abs(app.guide->time - 1.25) < 1e-7, "Cross-track cut guide did not snap");
+        app.mouseDown({x,y}, false);
+        check(app.session.tracks()[0]["clips"].size() == 2 && app.playhead == .75 &&
+              std::abs(finish(app.session.tracks()[0]["clips"][0]) - 1.25) < 1e-7, "Cut moved the playhead or missed the guide");
+        app.command(Undo);
+        check(app.session.tracks()[0]["clips"].size() == 1, "Undo failed");
+        app.command(Redo);
+        check(app.session.tracks()[0]["clips"].size() == 2, "Redo failed");
+        app.command(Pointer);
+        app.command(ZoomIn);
+        check(app.scale > geometry.scale, "Zoom command failed");
+        app.command(Fit);
+        const auto fit = app.view();
+        const auto clip = fit.clips.front();
+        const auto rect = ui::clipRect(fit, clip);
+        app.mouseDown({(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2}, false);
+        app.mouseMove({(rect.left + rect.right) / 2 + 20, (rect.top + rect.bottom) / 2});
+        app.mouseUp({(rect.left + rect.right) / 2 + 20, (rect.top + rect.bottom) / 2});
+        check(number(app.session.tracks()[0]["clips"][0], "position") > 0, "Drag did not move clip");
+        app.command(Undo);
+
+        const auto document = report.parent_path() / "Smoke.beatblocks";
+        const auto mixOut = report.parent_path() / "Smoke mix.wav";
+        writeSession(app.session, document);
+        auto opened = Session::open(document, decodeAudio);
+        check(std::abs(opened.duration() - originalDuration) < 1e-7, "Round trip changed timeline length");
+        auto rendered = opened.mix();
+        writeWav(mixOut, rendered);
+        const auto readback = decodeAudio(mixOut);
+        check(readback.channels == 2 && std::abs(readback.duration() - rendered.duration()) < .002,
+              "WAV export readback did not match the mix");
+        log << "PASS: Windows app initialized, decoded source, generated waveform, snapped razor, preserved playhead, "
+               "undo/redo, zoom, drag, portable Session and WAV export readback.\n";
+        return true;
+    } catch (const std::exception& error) {
+        log << "FAIL: " << error.what() << '\n';
+        return false;
+    }
+}
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    SetProcessDPIAware();
+    WNDCLASSW type{};
+    type.style = CS_DBLCLKS;
+    type.lpfnWndProc = dispatch;
+    type.hInstance = instance;
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    type.lpszClassName = L"BeatBlocksWindowsEditor";
+    if (!RegisterClassW(&type)) return 1;
+
+    int count = 0;
+    LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
+    const bool testing = args && count == 4 && std::wstring(args[1]) == L"--self-test";
+    App app;
+    auto window = CreateWindowExW(0, type.lpszClassName, L"BeatBlocks Studio Windows",
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+        1360, 790, nullptr, mainMenu(), instance, &app);
+    if (!window) { if (args) LocalFree(args); return 1; }
+    if (testing) {
+        const bool passed = smoke(app, args[2], args[3]);
+        LocalFree(args);
+        DestroyWindow(window);
+        return passed ? 0 : 2;
+    }
+    if (args) LocalFree(args);
+    ShowWindow(window, show);
+    UpdateWindow(window);
+    MSG event{};
+    while (GetMessageW(&event, nullptr, 0, 0) > 0) {
+        if (event.message == WM_KEYDOWN && event.hwnd == window) {
+            if (auto command = keyboard(event.wParam)) {
+                SendMessageW(window, WM_COMMAND, static_cast<WPARAM>(command), 0);
+                continue;
+            }
+        }
+        TranslateMessage(&event);
+        DispatchMessageW(&event);
+    }
+    return static_cast<int>(event.wParam);
+}

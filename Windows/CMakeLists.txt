@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.20)
+project(BeatBlocksWindows VERSION 0.1.0 LANGUAGES CXX)
+
+add_executable(BeatBlocksAudioSmoke AudioSmoke.cpp)
+target_compile_features(BeatBlocksAudioSmoke PRIVATE cxx_std_17)
+enable_testing()
+add_test(NAME audio-core COMMAND BeatBlocksAudioSmoke)
+
+if(WIN32)
+    enable_language(RC)
+    set(BEATBLOCKS_JSON_INCLUDE "${CMAKE_BINARY_DIR}/deps" CACHE PATH "Folder containing nlohmann json.hpp 3.12.0")
+    if(NOT EXISTS "${BEATBLOCKS_JSON_INCLUDE}/json.hpp")
+        file(MAKE_DIRECTORY "${BEATBLOCKS_JSON_INCLUDE}")
+        file(DOWNLOAD "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp"
+            "${BEATBLOCKS_JSON_INCLUDE}/json.hpp"
+            EXPECTED_HASH SHA256=aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63
+            TLS_VERIFY ON TIMEOUT 120)
+    endif()
+    add_executable(BeatBlocks WIN32 main.cpp BeatBlocks.rc)
+    target_include_directories(BeatBlocks PRIVATE "${BEATBLOCKS_JSON_INCLUDE}")
+    target_compile_features(BeatBlocks PRIVATE cxx_std_17)
+    target_compile_definitions(BeatBlocks PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
+    target_link_libraries(BeatBlocks PRIVATE gdi32 comdlg32 shell32 mfplat mfreadwrite mfuuid ole32 winmm)
+    if(MINGW)
+        target_link_options(BeatBlocks PRIVATE -static -municode)
+        target_link_options(BeatBlocksAudioSmoke PRIVATE -static)
+    elseif(MSVC)
+        set_property(TARGET BeatBlocks BeatBlocksAudioSmoke PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        target_compile_options(BeatBlocks PRIVATE /utf-8)
+        target_compile_options(BeatBlocksAudioSmoke PRIVATE /utf-8)
+    endif()
+endif()
